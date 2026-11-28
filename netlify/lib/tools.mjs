@@ -125,6 +125,7 @@ export async function ghlFindContact({ email, phone }) {
 // ServiceM8. SERVICEM8_API_KEY = an API key from ServiceM8 (Settings > API Keys).
 export const sm8Ready = () => !!process.env.SERVICEM8_API_KEY;
 export async function sm8(path, opts = {}) {
+  if (!sm8Ready()) throw new Error('ServiceM8 isn’t connected yet: SERVICEM8_API_KEY is missing. Add it in Netlify (Site configuration › Environment variables), then redeploy.');
   const res = await fetch('https://api.servicem8.com/api_1.0/' + path, {
     ...opts, headers: { 'X-API-Key': process.env.SERVICEM8_API_KEY, Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}) }
   });
@@ -724,18 +725,6 @@ tool({
   }
 });
 
-tool({
-  name: 'sm8_jobs', group: 'sm8',
-  description: 'List ServiceM8 jobs, newest first. status: Quote, Work Order, Completed or Unsuccessful. Optional search matches the address, description or job number.',
-  input_schema: { type: 'object', properties: { status: { type: 'string', enum: ['Quote', 'Work Order', 'Completed', 'Unsuccessful'] }, search: { type: 'string' }, limit: { type: 'integer' } } },
-  async run({ status, search, limit }) {
-    const filter = ['active eq 1']; if (status) filter.push("status eq '" + status + "'");
-    const { data } = await sm8('job.json?%24filter=' + encodeURIComponent(filter.join(' and ')));
-    let jobs = (Array.isArray(data) ? data : []).sort((a, b) => String(b.date || b.edit_date).localeCompare(String(a.date || a.edit_date)));
-    if (search) { const s = search.toLowerCase(); jobs = jobs.filter((j) => [j.job_address, j.job_description, j.generated_job_id].join(' ').toLowerCase().includes(s)); }
-    return { total: jobs.length, jobs: jobs.slice(0, Math.min(40, limit || 15)).map(sm8Job) };
-  }
-});
 export async function sm8Schedule(days) {
   const from = melbToday(), to = melbToday(days || 7);
   const { data } = await sm8('jobactivity.json?%24filter=' + encodeURIComponent("start_date gt '" + from + " 00:00:00' and start_date lt '" + to + " 23:59:59' and activity_was_scheduled eq 1 and active eq 1"));
@@ -762,17 +751,256 @@ tool({
   async describe({ job_uuid, note }) { const j = await sm8('job/' + job_uuid + '.json').then((r) => r.data).catch(() => null); return { title: 'Add a note in ServiceM8', lines: ['Job: ' + (j ? '#' + j.generated_job_id + ' ' + (j.job_address || '') : job_uuid)], preview: note }; },
   async run({ job_uuid, note }) { await sm8('note.json', { method: 'POST', body: JSON.stringify({ related_object: 'job', related_object_uuid: job_uuid, note }) }); return { added: true }; }
 });
+// ServiceM8: read-only searches, plus approved writes (create a job, book the install days, add staff to booked days).
+// ServiceM8 dates are the account's local time (Melbourne), written "YYYY-MM-DD HH:MM:SS".
+const sm8CantDo = (e) => ({ title: 'ServiceM8: this can’t go ahead', lines: [e.message, 'Approving this won’t change anything in ServiceM8.'] });
+const sm8Q = (v) => "'" + String(v).replace(/'/g, "''") + "'";
+async function sm8List(obj, filter) {
+  const { data } = await sm8(obj + '.json' + (filter ? '?%24filter=' + encodeURIComponent(filter) : ''));
+  return Array.isArray(data) ? data : [];
+}
+const sm8Digits = (v) => String(v || '').replace(/\D/g, '').replace(/^61/, '0');
+const sm8Person = (c) => [c.first, c.last].filter(Boolean).join(' ');
+const sm8Split = (name) => { const p = String(name || '').trim().split(/\s+/); return { first: p[0] || '', last: p.slice(1).join(' ') }; };
+// every word of the search is somewhere in the text (ignoring case and punctuation), or the digits match a phone number
+function sm8Match(query, texts, phones = []) {
+  const q = String(query || '').trim(); if (!q) return true;
+  const qd = sm8Digits(q);
+  if (qd.length >= 6 && phones.some((p) => sm8Digits(p).includes(qd))) return true;
+  const words = ghlNorm(q).split(' ').filter(Boolean), hay = ghlNorm(texts.filter(Boolean).join(' '));
+  return words.length > 0 && words.every((w) => hay.includes(w));
+}
+async function sm8StaffList() {
+  return (await sm8List('staff', 'active eq 1')).map((s) => ({ uuid: s.uuid, name: sm8Person(s) || s.email || s.uuid, first: s.first || '', email: s.email || null, mobile: s.mobile || null, role: s.job_title || null }));
+}
+// Staff by name: full name, then first name ("Will", "Ethan", "Nathan"), then one partial match. Refuses unclear names.
+function sm8PickStaff(list, names) {
+  const want = (Array.isArray(names) ? names : String(names || '').split(/,|\band\b|&/)).map((n) => String(n).trim()).filter(Boolean);
+  if (!want.length) throw new Error('Please say which staff (choices: ' + (list.map((s) => s.name).join(', ') || 'none') + ').');
+  const out = [];
+  for (const n of want) {
+    const k = ghlNorm(n);
+    let hit = null;
+    for (const f of [(s) => s.uuid === n || ghlNorm(s.name) === k, (s) => ghlNorm(s.first) === k]) {
+      const h = list.filter(f);
+      if (h.length > 1) throw new Error('"' + n + '" matches more than one staff member (' + h.map((s) => s.name).join(', ') + '). Please give the full name. Nothing was changed.');
+      if (h.length === 1) { hit = h[0]; break; }
+    }
+    hit = hit || ghlPick(list, n, 'staff member');
+    if (!out.some((s) => s.uuid === hit.uuid)) out.push(hit);
+  }
+  return out;
+}
+const SM8_TIME = /^([01]?\d|2[0-3]):?([0-5]\d)$/;
+// Install days: [{ date: "YYYY-MM-DD", start: "HH:MM", end: "HH:MM" }], one per day.
+function sm8Days(days) {
+  if (!Array.isArray(days) || !days.length) throw new Error('Please give the install day(s), each with a date, start time and end time.');
+  if (days.length > 10) throw new Error('That’s more than 10 days; please book them in smaller lots. Nothing was changed.');
+  const today = melbToday();
+  const out = days.map((d) => {
+    const date = String((d && d.date) || '').trim(), s = String((d && d.start) || '').trim().match(SM8_TIME), e = String((d && d.end) || '').trim().match(SM8_TIME);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(Date.parse(date))) throw new Error('"' + date + '" isn’t a date I can use (YYYY-MM-DD). Nothing was changed.');
+    if (date < today) throw new Error(date + ' is in the past. Nothing was changed.');
+    if (!s || !e) throw new Error('Each day needs a start and end time like 07:30 and 16:00 (' + date + '). Nothing was changed.');
+    const start = s[1].padStart(2, '0') + ':' + s[2], end = e[1].padStart(2, '0') + ':' + e[2];
+    if (end <= start) throw new Error('On ' + date + ' the end time (' + end + ') isn’t after the start (' + start + '). Nothing was changed.');
+    return { date, start, end };
+  }).sort((a, b) => a.date.localeCompare(b.date));
+  const dup = out.find((d, n) => n && out[n - 1].date === d.date);
+  if (dup) throw new Error(dup.date + ' is in the list twice; give one start and end time per day. Nothing was changed.');
+  return out;
+}
+const sm8DayLabel = (d) => new Date(d.date + 'T12:00:00Z').toLocaleDateString('en-AU', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) + ', ' + d.start + '–' + d.end;
+async function sm8GetJob(uuid) {
+  const id = String(uuid || '').trim();
+  if (!id) throw new Error('Please give the ServiceM8 job (its uuid from servicem8_search_jobs).');
+  const j = await sm8('job/' + encodeURIComponent(id) + '.json').then((r) => r.data).catch(() => null);
+  if (!j || !j.uuid) throw new Error('Couldn’t find that ServiceM8 job (' + id + '). Nothing was changed.');
+  return j;
+}
+async function sm8ClientName(j) {
+  if (!j.company_uuid) return null;
+  const c = await sm8('company/' + encodeURIComponent(j.company_uuid) + '.json').then((r) => r.data).catch(() => null);
+  return (c && c.name) || null;
+}
+const sm8JobLabel = (j, client) => '#' + (j.generated_job_id || '?') + (client ? ' ' + client : '') + (j.job_address ? ' – ' + j.job_address : '');
+// A job's scheduled bookings (one per staff member per visit), earliest first.
+async function sm8Bookings(jobUuid, staffList = []) {
+  const sn = {}; staffList.forEach((s) => { sn[s.uuid] = s.name; });
+  return (await sm8List('jobactivity', 'job_uuid eq ' + sm8Q(jobUuid)))
+    .filter((a) => String(a.active) === '1' && String(a.activity_was_scheduled) === '1')
+    .sort((a, b) => String(a.start_date).localeCompare(String(b.start_date)))
+    .map((a) => ({ uuid: a.uuid, date: String(a.start_date).slice(0, 10), start: String(a.start_date).slice(11, 16), end: String(a.end_date).slice(11, 16), staff_uuid: a.staff_uuid, staff: sn[a.staff_uuid] || null }));
+}
+// Add one booking per (day, staff member); each staff member sees it in their ServiceM8 app.
+async function sm8AddBookings(jobUuid, todo) {
+  const res = await Promise.all(todo.map((t) => sm8('jobactivity.json', { method: 'POST', body: JSON.stringify({
+    job_uuid: jobUuid, staff_uuid: t.staff.uuid, start_date: t.date + ' ' + t.start + ':00', end_date: t.date + ' ' + t.end + ':00', activity_was_scheduled: 1, active: 1
+  }) }).then(() => ({ ok: true, date: t.date, start: t.start, end: t.end, staff: t.staff.name })).catch((e) => ({ ok: false, date: t.date, staff: t.staff.name, error: e.message }))));
+  const failed = res.filter((r) => !r.ok).length;
+  return { summary: (res.length - failed) + ' of ' + res.length + ' bookings added' + (failed ? '; ' + failed + ' FAILED, say which ones' : ''), results: res };
+}
+function sm8Todo(days, staff, booked) {
+  const todo = [], already = [];
+  for (const d of days) for (const s of staff) (booked.some((b) => b.date === d.date && b.staff_uuid === s.uuid) ? already : todo).push({ ...d, staff: s });
+  if (todo.length > 30) throw new Error('That’s ' + todo.length + ' bookings at once; please do fewer days or people at a time. Nothing was changed.');
+  return { todo, already };
+}
+function sm8BookCard(title, p) {
+  if (!p.todo.length) return { title: 'ServiceM8: already booked', lines: ['Job: ' + sm8JobLabel(p.j, p.client)].concat(p.already.map((t) => t.staff.name + ' is already on ' + sm8DayLabel(t)), ['Nothing new will be added.']) };
+  const dayList = [...new Map(p.todo.map((t) => [t.date, t])).values()];
+  const names = [...new Set(p.todo.map((t) => t.staff.name))];
+  return { title, lines: ['Job: ' + sm8JobLabel(p.j, p.client), 'Status: ' + (p.j.status || 'unknown')]
+    .concat(dayList.map((d, n) => (dayList.length > 1 ? 'Day ' + (n + 1) + ': ' : 'Day: ') + sm8DayLabel(d)))
+    .concat(['Staff: ' + names.join(', ')])
+    .concat(p.already.length ? ['Already booked, skipped: ' + p.already.map((t) => t.staff.name + ' on ' + t.date).join('; ')] : [])
+    .concat(['They’ll see it in their ServiceM8 app.']) };
+}
+
 tool({
-  name: 'sm8_create_job', group: 'sm8', action: true,
-  description: 'Create a new ServiceM8 job (usually status Quote for a new lead, or Work Order once sold).',
-  input_schema: { type: 'object', properties: { client_name: { type: 'string' }, address: { type: 'string' }, description: { type: 'string' }, status: { type: 'string', enum: ['Quote', 'Work Order'] } }, required: ['client_name', 'address', 'description'] },
-  async describe(i) { return { title: 'Create a ServiceM8 job', lines: [i.client_name, i.address, 'Status: ' + (i.status || 'Quote')], preview: i.description }; },
+  name: 'servicem8_search_clients', group: 'sm8',
+  description: 'Find clients in ServiceM8 by name, address, contact name, phone or email. Returns each client’s uuid, address and contacts.',
+  input_schema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'integer', description: 'Up to 25, default 10' } }, required: ['query'] },
+  async run({ query, limit }) {
+    const [cos, cts] = await Promise.all([sm8List('company', 'active eq 1'), sm8List('companycontact', 'active eq 1').catch(() => [])]);
+    const by = {}; cts.forEach((c) => { (by[c.company_uuid] = by[c.company_uuid] || []).push(c); });
+    const hits = cos.filter((co) => { const cs = by[co.uuid] || []; return sm8Match(query, [co.name, co.address, ...cs.flatMap((c) => [sm8Person(c), c.email])], cs.flatMap((c) => [c.phone, c.mobile])); });
+    return { total: hits.length, clients: hits.slice(0, Math.min(25, limit || 10)).map((co) => ({ uuid: co.uuid, name: co.name, address: co.address || null, contacts: (by[co.uuid] || []).map((c) => ({ name: sm8Person(c) || null, phone: c.phone || null, mobile: c.mobile || null, email: c.email || null })) })) };
+  }
+});
+tool({
+  name: 'servicem8_search_jobs', group: 'sm8',
+  description: 'Find ServiceM8 jobs, newest first, by client name, address, description or job number, optionally by status (Quote, Work Order, Completed, Unsuccessful). When three or fewer match, each comes with its booked days and staff.',
+  input_schema: { type: 'object', properties: { query: { type: 'string' }, status: { type: 'string', enum: ['Quote', 'Work Order', 'Completed', 'Unsuccessful'] }, limit: { type: 'integer', description: 'Up to 40, default 15' } } },
   async run(i) {
-    const found = await sm8('company.json?%24filter=' + encodeURIComponent("name eq '" + String(i.client_name).replace(/'/g, "''") + "'")).then((r) => r.data).catch(() => []);
-    let company = Array.isArray(found) && found[0] ? found[0].uuid : null;
-    if (!company) company = (await sm8('company.json', { method: 'POST', body: JSON.stringify({ name: i.client_name, address: i.address }) })).uuid;
-    const r = await sm8('job.json', { method: 'POST', body: JSON.stringify({ status: i.status || 'Quote', job_address: i.address, job_description: i.description, company_uuid: company }) });
-    return { created: true, job_uuid: r.uuid };
+    const filter = ['active eq 1']; if (i.status) filter.push('status eq ' + sm8Q(i.status));
+    const [jobs, cos] = await Promise.all([sm8List('job', filter.join(' and ')), sm8List('company', 'active eq 1').catch(() => [])]);
+    const cn = {}; cos.forEach((c) => { cn[c.uuid] = c.name; });
+    const q = String(i.query || i.search || '').trim().replace(/^#/, '');
+    const hits = jobs.filter((j) => !q || String(j.generated_job_id) === q || sm8Match(q, [cn[j.company_uuid], j.job_address, j.job_description, j.generated_job_id]))
+      .sort((a, b) => String(b.date || b.edit_date).localeCompare(String(a.date || a.edit_date)));
+    const out = hits.slice(0, Math.min(40, i.limit || 15)).map((j) => ({ ...sm8Job(j), client: cn[j.company_uuid] || null }));
+    if (out.length && out.length <= 3) {
+      const staff = await sm8StaffList().catch(() => []);
+      await Promise.all(out.map(async (o) => { o.booked = (await sm8Bookings(o.uuid, staff).catch(() => [])).map(({ date, start, end, staff: who }) => ({ date, start, end, staff: who })); }));
+    }
+    return { total: hits.length, jobs: out };
+  }
+});
+tool({
+  name: 'servicem8_list_staff', group: 'sm8',
+  description: 'List the active ServiceM8 staff (name, email, mobile, uuid), e.g. to check who can be booked on a job.',
+  input_schema: { type: 'object', properties: {} },
+  run: () => sm8StaffList()
+});
+
+// Works out a new job (finds the client by name, checks for an open job at the same address), without changing anything.
+async function sm8PlanCreate(i) {
+  const name = String(i.client_name || '').trim(), addr = String(i.site_address || i.address || '').trim(), desc = String(i.description || '').trim();
+  if (!name) throw new Error('I need the client’s name for the job.');
+  if (!addr) throw new Error('I need the site address for the job.');
+  if (!desc) throw new Error('I need a job description (from the signed Pylon design).');
+  const status = i.status === 'Quote' ? 'Quote' : 'Work Order';
+  const company = (await sm8List('company', 'name eq ' + sm8Q(name)).catch(() => [])).find((c) => String(c.active) !== '0') || null;
+  let existing = [];
+  if (company && !i.allow_duplicate) {
+    const key = ghlNorm(addr).split(' ').slice(0, 2).join(' ');
+    existing = (await sm8List('job', 'company_uuid eq ' + sm8Q(company.uuid) + ' and active eq 1').catch(() => []))
+      .filter((j) => ['Quote', 'Work Order'].includes(j.status) && key && ghlNorm(j.job_address).startsWith(key));
+  }
+  const mob = auMobile(i.phone);
+  const contact = { ...sm8Split(i.contact_name || name), email: String(i.email || '').trim() || undefined, ...(mob ? { mobile: auMobileLocal(i.phone) } : i.phone ? { phone: String(i.phone).trim() } : {}) };
+  return { name, addr, desc, status, company, existing, contact };
+}
+tool({
+  name: 'servicem8_create_job', group: 'sm8', action: true,
+  description: 'Create a ServiceM8 job for a customer: client name, phone, email, site address and a job description, status Work Order (default, for a signed job) or Quote. Write the description from the signed Pylon design (pylon_project): system size, panels, inverter, battery and anything the installers need. Uses the existing ServiceM8 client of that name or creates one, and won’t make a second open job for the same client and address unless allow_duplicate is true. Book the days afterwards with servicem8_book_job.',
+  input_schema: { type: 'object', properties: {
+    client_name: { type: 'string', description: 'customer’s full name (or business name)' }, contact_name: { type: 'string', description: 'only if the contact person differs from the client name' },
+    phone: { type: 'string' }, email: { type: 'string' }, site_address: { type: 'string', description: 'full install address' },
+    description: { type: 'string', description: 'job description from the signed Pylon design' }, status: { type: 'string', enum: ['Work Order', 'Quote'] },
+    allow_duplicate: { type: 'boolean', description: 'true only when Will or Ethan says to make another job at the same address' }
+  }, required: ['client_name', 'site_address', 'description'] },
+  async describe(i) {
+    let p; try { p = await sm8PlanCreate(i); } catch (e) { return sm8CantDo(e); }
+    if (p.existing.length) return { title: 'ServiceM8: this job is already there', lines: ['Client: ' + p.name].concat(p.existing.map((j) => 'Open job: ' + sm8JobLabel(j) + ' (' + j.status + ')'), ['Nothing new will be created.']) };
+    return { title: 'Create a ServiceM8 job', lines: [
+      'Client: ' + p.name + (p.company ? ' (existing client)' : ' (new client)'),
+      'Contact: ' + ([sm8Person(p.contact), p.contact.mobile || p.contact.phone, p.contact.email].filter(Boolean).join(', ') || 'none'),
+      'Site: ' + p.addr, 'Status: ' + p.status
+    ], preview: p.desc };
+  },
+  async run(i) {
+    const p = await sm8PlanCreate(i);
+    if (p.existing.length) return { created: false, reason: 'This client already has an open job at that address, so no new one was made.', existing: p.existing.map(sm8Job) };
+    const warnings = [];
+    let companyUuid = p.company && p.company.uuid, newClient = false;
+    if (!companyUuid) {
+      companyUuid = (await sm8('company.json', { method: 'POST', body: JSON.stringify({ name: p.name, address: p.addr, billing_address: p.addr }) })).uuid;
+      if (!companyUuid) throw new Error('ServiceM8 didn’t return the new client, so no job was made.');
+      newClient = true;
+      if (p.contact.email || p.contact.mobile || p.contact.phone) await sm8('companycontact.json', { method: 'POST', body: JSON.stringify({ company_uuid: companyUuid, ...p.contact, type: 'BILLING', is_primary_contact: 1 }) }).catch((e) => warnings.push('The client’s contact details didn’t save: ' + e.message));
+    }
+    const r = await sm8('job.json', { method: 'POST', body: JSON.stringify({ status: p.status, job_address: p.addr, billing_address: p.addr, job_description: p.desc, company_uuid: companyUuid }) });
+    if (!r.uuid) throw new Error('ServiceM8 didn’t confirm the new job. Check ServiceM8 before trying again.');
+    await sm8('jobcontact.json', { method: 'POST', body: JSON.stringify({ job_uuid: r.uuid, type: 'JOB', ...p.contact }) }).catch((e) => warnings.push('The job’s contact details didn’t save: ' + e.message));
+    const job = await sm8('job/' + r.uuid + '.json').then((x) => x.data).catch(() => null);
+    return { created: true, job_uuid: r.uuid, job_no: (job && job.generated_job_id) || null, client: p.name, new_client: newClient, status: p.status, site_address: p.addr, ...(warnings.length ? { warnings } : {}) };
+  }
+});
+
+async function sm8PlanBook(i) {
+  const days = sm8Days(i.days);
+  const [j, staffList] = await Promise.all([sm8GetJob(i.job_uuid), sm8StaffList()]);
+  const staff = sm8PickStaff(staffList, i.staff);
+  const [client, booked] = await Promise.all([sm8ClientName(j), sm8Bookings(j.uuid, staffList)]);
+  return { j, client, ...sm8Todo(days, staff, booked) };
+}
+tool({
+  name: 'servicem8_book_job', group: 'sm8', action: true,
+  description: 'Book a ServiceM8 job in for its install day(s): one entry per day with a start and end time (a two-day install is two days), for the staff named (by name, e.g. ["Ethan", "Nathan", "Will"]). Each person gets a booking on each day and sees it in their ServiceM8 app. Skips anyone already booked on that day. Get the job uuid from servicem8_search_jobs or servicem8_create_job. To add people to days already booked, use servicem8_assign_staff.',
+  input_schema: { type: 'object', properties: {
+    job_uuid: { type: 'string' },
+    days: { type: 'array', items: { type: 'object', properties: { date: { type: 'string', description: 'YYYY-MM-DD' }, start: { type: 'string', description: 'HH:MM, 24-hour' }, end: { type: 'string', description: 'HH:MM, 24-hour' } }, required: ['date', 'start', 'end'] } },
+    staff: { type: 'array', items: { type: 'string' }, description: 'staff names; at least one' }
+  }, required: ['job_uuid', 'days', 'staff'] },
+  async describe(i) { let p; try { p = await sm8PlanBook(i); } catch (e) { return sm8CantDo(e); } return sm8BookCard('Book a ServiceM8 job', p); },
+  async run(i) {
+    const p = await sm8PlanBook(i);
+    if (!p.todo.length) return { booked: false, reason: 'Everyone named is already booked on those days.' };
+    return { job: sm8JobLabel(p.j, p.client), ...await sm8AddBookings(p.j.uuid, p.todo), skipped: p.already.map((t) => t.staff.name + ' on ' + t.date) };
+  }
+});
+
+// Adds staff to the days a job is already booked (same hours as the existing booking that day), without changing anything.
+async function sm8PlanAssign(i) {
+  const [j, staffList] = await Promise.all([sm8GetJob(i.job_uuid), sm8StaffList()]);
+  const staff = sm8PickStaff(staffList, i.staff);
+  const [client, booked] = await Promise.all([sm8ClientName(j), sm8Bookings(j.uuid, staffList)]);
+  const slots = {};
+  booked.forEach((b) => { const x = slots[b.date]; if (!x) slots[b.date] = { date: b.date, start: b.start, end: b.end }; else { if (b.start < x.start) x.start = b.start; if (b.end > x.end) x.end = b.end; } });
+  let days = Object.values(slots).sort((a, b) => a.date.localeCompare(b.date));
+  if (!days.length) throw new Error('This job has no booked days yet. Book the install days first with servicem8_book_job. Nothing was changed.');
+  const want = (Array.isArray(i.dates) ? i.dates : []).map((d) => String(d).trim()).filter(Boolean);
+  if (want.length) {
+    const miss = want.filter((d) => !slots[d]);
+    if (miss.length) throw new Error('This job isn’t booked on ' + miss.join(', ') + ' (booked: ' + days.map((d) => d.date).join(', ') + '). Book that day with servicem8_book_job first. Nothing was changed.');
+    days = days.filter((d) => want.includes(d.date));
+  }
+  return { j, client, ...sm8Todo(days, staff, booked) };
+}
+tool({
+  name: 'servicem8_assign_staff', group: 'sm8', action: true,
+  description: 'Add staff (by name, e.g. ["Ethan", "Nathan", "Will"]) to a ServiceM8 job’s booked days, with the same hours as that day’s booking, so they see it in their ServiceM8 app. All booked days unless dates are given. Skips anyone already on a day. The job must be booked first (servicem8_book_job).',
+  input_schema: { type: 'object', properties: {
+    job_uuid: { type: 'string' }, staff: { type: 'array', items: { type: 'string' }, description: 'staff names' },
+    dates: { type: 'array', items: { type: 'string' }, description: 'optional YYYY-MM-DD booked days; leave out for all of them' }
+  }, required: ['job_uuid', 'staff'] },
+  async describe(i) { let p; try { p = await sm8PlanAssign(i); } catch (e) { return sm8CantDo(e); } return sm8BookCard('Add staff to a ServiceM8 job', p); },
+  async run(i) {
+    const p = await sm8PlanAssign(i);
+    if (!p.todo.length) return { assigned: false, reason: 'Everyone named is already on those days.' };
+    return { job: sm8JobLabel(p.j, p.client), ...await sm8AddBookings(p.j.uuid, p.todo), skipped: p.already.map((t) => t.staff.name + ' on ' + t.date) };
   }
 });
 
@@ -1415,4 +1643,6 @@ tool({
 export function activeTools() {
   return T.filter((t) => t.group === 'google' ? !!process.env.GOOGLE_CLIENT_ID : t.group === 'sm8' ? sm8Ready() : t.group === 'pylon' ? pylonReady() : t.group === 'instagram' ? igSetUp() : t.group === 'sms' ? smsReady() : true);
 }
-export const toolByName = (n) => T.find((t) => t.name === n);
+// older names, so a card waiting from before the rename still works
+const RENAMED = { sm8_jobs: 'servicem8_search_jobs', sm8_create_job: 'servicem8_create_job' };
+export const toolByName = (n) => T.find((t) => t.name === (RENAMED[n] || n));

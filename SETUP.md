@@ -51,7 +51,8 @@ Use the Google Cloud project you made for the roof designer.
 ## 5. ServiceM8
 1. In ServiceM8, open **Settings** and look for **API Keys**. Create a key called `Eltra Assistant`.
    - If you can't find API Keys, send me a screenshot of the Settings menu.
-2. In Netlify add `SERVICEM8_API_KEY` (secret) and redeploy.
+2. In Netlify add `SERVICEM8_API_KEY` (secret) and redeploy. Keep the key in Netlify only: never paste it into chat or the code.
+3. Eltra can then find clients and jobs, create jobs (approved first), book install days and add staff to them (approved first). Staff are matched by name (e.g. Will, Ethan, Nathan) and see their bookings in the ServiceM8 app.
 
 ## 6. ElevenLabs (the voice)
 1. Sign up at elevenlabs.io (the free plan is fine for testing; Starter is about US$5/month).
