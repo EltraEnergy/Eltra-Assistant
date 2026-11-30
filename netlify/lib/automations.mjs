@@ -682,11 +682,11 @@ async function automationsAsWill({ force = false } = {}) {
         jb.flags.stock = true;
       }
       if (!jb.flags.ces && day <= today && day >= inDays(-3)) {
-        added.push(await addTodo({ owner: 'will', section: 'DNSP - CES', text: 'Create the CES for ' + jb.name + ' and send it to the inspector', due: today, ref: jb.name + ' · auto' }));
+        added.push(await addTodo({ owner: 'will', section: 'Grid & Compliance - CES', text: 'Create the CES for ' + jb.name + ' and send it to the inspector', due: today, ref: jb.name + ' · auto' }));
         jb.flags.ces = true;
       }
       if (!jb.flags.comm && day <= inDays(-14)) {
-        const ct = await addTodo({ owner: 'will', section: 'DNSP - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (installed ' + day + ', inspection should be done)', due: today, ref: jb.name + ' · auto' });
+        const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (installed ' + day + ', inspection should be done)', due: today, ref: jb.name + ' · auto' });
         added.push(ct); jb.commTodoId = ct.id;
         jb.flags.comm = true;
       }

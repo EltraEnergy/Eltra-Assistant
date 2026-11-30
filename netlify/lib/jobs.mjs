@@ -48,7 +48,7 @@ export function setInstall(d, who, day, source, projectId) {
 // Added as soon as a job is signed ("Lodge the DNSP pre-approval for <customer>"), with no due date until the install
 // date is known. Its due date is 7 days before the install (today if that has already passed) and follows the install
 // date when it moves. job.dnspFor remembers which install date the to-do was last set for.
-export const PRE_APPROVAL_SECTION = 'DNSP - Pre approval';
+export const PRE_APPROVAL_SECTION = 'Grid & Compliance - Pre approval';
 export const preApprovalText = (name) => 'Lodge the DNSP pre-approval for ' + name;
 const PRE_RE = /dnsp pre.?approval/i;
 const refName = (ref) => normName(String(ref || '').replace(/\s*·\s*auto\s*$/i, ''));
