@@ -333,8 +333,16 @@
   .seg2 { display: inline-flex; background: var(--paper); border-radius: 999px; padding: 2px; margin-right: 6px; }
   .seg2 button { font: inherit; font-size: 13px; font-weight: 600; color: var(--muted); background: transparent; border: 0; border-radius: 999px; padding: 4px 10px; min-height: 30px; cursor: pointer; }
   .seg2 button[aria-pressed="true"] { background: #fff; color: var(--blue); box-shadow: 0 1px 2px rgba(20,38,61,.1); }
-  .tfilt { display: flex; align-items: center; gap: 8px; padding: 12px 0 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
-  .tfilt select { font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; min-height: 36px; max-width: 100%; }
+  /* section buttons along the top (with open counts); DNSP and Quoting show their sub-sections underneath while selected */
+  .ttabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 0 8px; }
+  .ttabs.tsubs { padding: 0 0 10px 12px; gap: 5px; }
+  .ttabs button { font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); background: var(--paper); border: 1px solid transparent; border-radius: 999px; padding: 5px 12px; min-height: 34px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .ttabs.tsubs button { font-size: 13px; min-height: 30px; padding: 3px 10px; background: #fff; border-color: var(--line); }
+  .ttabs button:hover { color: var(--ink); }
+  .ttabs button[aria-pressed="true"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue-line); }
+  .ttabs button .n { font-size: 12px; font-weight: 700; background: #fff; color: inherit; border-radius: 999px; padding: 0 7px; }
+  .ttabs button .n:empty { display: none; }
+  .tcoll { display: flex; justify-content: flex-end; gap: 4px; margin: 4px 0 2px; }
   .tlist .tt small .ttag { display: inline-block; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--paper); border-radius: 6px; padding: 0 7px; margin-right: 6px; }
   .tadd { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
   .tadd .grow { flex: 1 1 260px; }
@@ -567,7 +575,8 @@
   <section class="hud todo" aria-labelledby="todoH">
     <div class="hh"><h2 id="todoH">To do</h2><small><span class="seg2" id="todoWho" role="group" aria-label="Whose to-dos"><button type="button" data-who="mine" aria-pressed="true">Mine</button><button type="button" data-who="will" aria-pressed="false">Will</button><button type="button" data-who="ethan" aria-pressed="false">Ethan</button><button type="button" data-who="all" aria-pressed="false">Everyone</button></span><button type="button" class="copy" id="todoEditSec">Edit sections</button></small></div>
     <div class="hb">
-      <div class="tfilt"><label for="todoFilt">Section</label><select id="todoFilt"></select></div>
+      <div class="ttabs" id="todoTabs" role="group" aria-label="To-do sections"></div>
+      <div class="ttabs tsubs" id="todoSubs" role="group" aria-label="Sub-sections" hidden></div>
       <form class="tadd" id="todoForm">
         <label class="grow"><span class="sr">New to-do</span><input id="todoText" placeholder="Add a to-do…" autocomplete="off"></label>
         <label><span class="sr">Section</span><select id="todoSec"></select></label>
@@ -575,6 +584,7 @@
         <label><span class="sr">Due date (optional)</span><input type="date" id="todoDue"></label>
         <button class="btn" type="submit">Add</button>
       </form>
+      <div class="tcoll"><button type="button" class="copy" id="todoCollapse">Collapse all</button><button type="button" class="copy" id="todoExpand">Expand all</button></div>
       <ul class="tlist" id="todoList" aria-live="polite"></ul>
       <button type="button" class="tshow" id="todoShowDone" hidden></button>
       <p class="note err" id="todoErr" role="alert" hidden></p>
