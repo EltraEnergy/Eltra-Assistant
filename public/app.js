@@ -1476,7 +1476,7 @@
   function decideImp(id, action) { api('improve', { method: 'POST', body: { id: id, action: action } }).then(renderImprove).catch(function () {}); }
 
   // ================= to-do list =================
-  var todos = { sections: [], items: [] }, todoTab = 'All', showDone = false, todoWho = 'mine';
+  var todos = { sections: [], items: [] }, todoTab = load('eltra-todo-tab', 'All') || 'All', showDone = false, todoWho = 'mine', todoKeys = [];
   function mine(x) { return !x.owner || x.owner === me.user || x.owner === 'both'; }
   var OWNER = { will: 'Will', ethan: 'Ethan', both: 'Both' };
   function todoDueText(d) {
@@ -1495,8 +1495,8 @@
     var days = Math.round((Date.parse(x.due + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 864e5);
     return days <= 0 ? 'red' : days <= 3 ? 'yellow' : 'green';
   }
-  // "Parent - Sub" sections (e.g. "DNSP - Pre approval") group under one parent in the section filter. The stored names don't change.
-  // todoTab is the section filter: 'All', a section name, or '*' + parent name for a whole parent.
+  // "Parent - Sub" sections (e.g. "DNSP - Pre approval") group under one parent button along the top. The stored names don't change.
+  // todoTab is the selected section button: 'All', a section name, or '*' + parent name for a whole parent.
   function secParts(sname) { var m = /^(.+?)\s+-\s+(.+)$/.exec(sname || ''); return m ? { parent: m[1], sub: m[2] } : null; }
   function todoGroups() {
     var groups = [], byName = {};
@@ -1512,7 +1512,6 @@
     if (tab.charAt(0) === '*') { var p = secParts(x.section), key = tab.slice(1).toLowerCase(); return (p ? p.parent : x.section).toLowerCase() === key; }
     return x.section === tab;
   }
-  function tabLabel(tab) { return tab.charAt(0) === '*' ? tab.slice(1) : tab; }
   function tabExists(tab) {
     if (tab === 'All') return true;
     if (tab.charAt(0) === '*') return todoGroups().some(function (g) { return g.subs && g.name === tab.slice(1); });
@@ -1524,17 +1523,26 @@
     var count = function (tab) { return todos.items.filter(function (x) { return !x.done && forWho(x) && tabHas(tab, x); }).length; };
     if (!tabExists(todoTab)) todoTab = 'All';
     var groups = todoGroups();
-    // optional section filter (default All): a plain section, a whole parent (e.g. All DNSP) or one sub-section, each with its open count
-    var filt = $('todoFilt'); filt.textContent = '';
-    var opt = function (into, label, tab) { var o = document.createElement('option'), n = count(tab); o.value = tab; o.textContent = label + (n ? ' (' + n + ')' : ''); into.appendChild(o); };
-    opt(filt, 'All sections', 'All');
-    groups.forEach(function (g) {
-      if (!g.subs) { opt(filt, g.name, g.name); return; }
-      var og = document.createElement('optgroup'); og.label = g.name; filt.appendChild(og);
-      opt(og, 'All ' + g.name, '*' + g.name);
-      g.secs.forEach(function (sname) { var p = secParts(sname); opt(og, p ? p.sub : 'General', sname); });
-    });
-    filt.value = todoTab;
+    // section buttons along the top, each with its open count; "All" first shows every open to-do in one list
+    var chip = function (into, label, tab, on) {
+      var b = document.createElement('button'), n = count(tab); b.type = 'button';
+      b.innerHTML = '<span>' + esc(label) + '</span><span class="n">' + (n || '') + '</span>';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.onclick = function () { todoTab = tab; save('eltra-todo-tab', todoTab); renderTodos(); };
+      into.appendChild(b);
+    };
+    var tabs = $('todoTabs'); tabs.textContent = '';
+    var selParent = function (g) { return todoTab === '*' + g.name || g.secs.indexOf(todoTab) >= 0; };
+    chip(tabs, 'All', 'All', todoTab === 'All');
+    groups.forEach(function (g) { chip(tabs, g.name, g.subs ? '*' + g.name : g.name, selParent(g)); });
+    // DNSP / Quoting: their sub-section titles show under the row only while the parent is selected (fixed DNSP order)
+    var subs = $('todoSubs'), pg = groups.filter(function (g) { return g.subs && selParent(g); })[0];
+    subs.textContent = ''; subs.hidden = !pg;
+    if (pg) {
+      subs.setAttribute('aria-label', pg.name + ' sub-sections');
+      chip(subs, 'All ' + pg.name, '*' + pg.name, todoTab === '*' + pg.name);
+      pg.secs.forEach(function (sname) { var p = secParts(sname); chip(subs, p ? p.sub : 'General', sname, todoTab === sname); });
+    }
     // "Add" section picker: sub-sections sit under their parent's heading
     var sel = $('todoSec'), cur = sel.value; sel.textContent = '';
     groups.forEach(function (g) {
@@ -1551,24 +1559,30 @@
     var open = inTab.filter(function (x) { return !x.done; }).sort(function (a, b) { return urank(a) - urank(b) || ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : (a.createdAt || '') < (b.createdAt || '') ? -1 : 1); });
     var done = inTab.filter(function (x) { return x.done; }).sort(function (a, b) { return (b.doneAt || '') < (a.doneAt || '') ? -1 : 1; });
     panelCount('todoH', count('All'));
-    // one combined, collapsible "All to-dos" list (open by default); each to-do shows its section as a small tag
+    // the list: "All" is one combined collapsible list (each to-do tagged with its section);
+    // a section shows its own collapsible group, and DNSP / Quoting show one collapsible group per sub-section
     var list = $('todoList'); list.textContent = '';
-    var li = document.createElement('li'), k = 'todo:~all';
-    li.className = 'tgrp';
-    li.innerHTML = '<button type="button" class="tgh"><span class="car" aria-hidden="true">▸</span><span>All to-dos' + (todoTab === 'All' ? '' : ' · ' + esc(tabLabel(todoTab))) + '</span>' + (open.length ? '<span class="n">' + open.length + '</span>' : '') + '</button><ul class="tlist"></ul>';
-    var hb = li.firstChild, box = li.lastChild, show = function () { var s = isShut(k); li.classList.toggle('shut', s); hb.setAttribute('aria-expanded', s ? 'false' : 'true'); };
-    hb.onclick = function () { setShut(k, !isShut(k)); show(); };
-    show(); list.appendChild(li);
-    if (!open.length) { var e = document.createElement('li'); e.className = 'empty'; e.textContent = todoTab === 'All' ? 'Nothing to do. Add one above, or ask Eltra to.' : 'Nothing in ' + tabLabel(todoTab) + '.'; box.appendChild(e); }
-    open.concat(showDone ? done : []).forEach(todoItem.bind(null, box));
+    var blocks = todoTab === 'All' ? [{ key: 'todo:~all', title: 'All to-dos', test: function () { return true; }, tag: true, empty: 'Nothing to do. Add one above, or ask Eltra to.' }]
+      : inTabSecs.map(function (sname) { var p = secParts(sname); return { key: 'todo:' + sname, title: p && todoTab.charAt(0) === '*' ? p.sub : sname, test: function (x) { return x.section === sname; }, empty: 'Nothing in ' + sname + '.' }; });
+    todoKeys = blocks.map(function (bk) { return bk.key; });
+    blocks.forEach(function (bk) {
+      var bOpen = open.filter(bk.test), bDone = showDone ? done.filter(bk.test) : [];
+      var li = document.createElement('li'); li.className = 'tgrp';
+      li.innerHTML = '<button type="button" class="tgh"><span class="car" aria-hidden="true">▸</span><span>' + esc(bk.title) + '</span>' + (bOpen.length ? '<span class="n">' + bOpen.length + '</span>' : '') + '</button><ul class="tlist"></ul>';
+      var hb = li.firstChild, box = li.lastChild, show = function () { var s = isShut(bk.key); li.classList.toggle('shut', s); hb.setAttribute('aria-expanded', s ? 'false' : 'true'); };
+      hb.onclick = function () { setShut(bk.key, !isShut(bk.key)); show(); };
+      show(); list.appendChild(li);
+      if (!bOpen.length) { var e = document.createElement('li'); e.className = 'empty'; e.textContent = bk.empty; box.appendChild(e); }
+      bOpen.concat(bDone).forEach(function (it) { todoItem(box, it, bk.tag); });
+    });
     var sd = $('todoShowDone'); sd.hidden = !done.length; sd.textContent = showDone ? 'Hide finished' : 'Show finished (' + done.length + ')';
   }
-  function todoItem(list, it) {
+  function todoItem(list, it, tag) {
       var li = document.createElement('li'), urg = it.done ? '' : todoUrgency(it); li.className = (it.done ? 'done' : '') + (urg ? ' u-' + urg : '');
       if (urg) li.title = URG[urg].label + (it.urgency ? '' : ' (from the due date)');
       var due = todoDueText(it.due);
       li.innerHTML = '<input type="checkbox"' + (it.done ? ' checked' : '') + ' aria-label="Done: ' + esc(it.text) + '">' +
-        '<span class="tt" role="button" tabindex="0" title="' + (it.note ? 'Edit or clear the note' : 'Add a note') + '" aria-label="' + (urg ? URG[urg].label + ': ' : '') + esc(it.text) + (it.note ? '. Note: ' + esc(it.note) + '. Edit note' : '. Add a note') + '">' + esc(it.text) + '<small>' + (it.section ? '<span class="ttag">' + esc(it.section) + '</span>' : '') + [it.ref, it.owner && OWNER[it.owner] ? 'for ' + OWNER[it.owner] : ''].filter(Boolean).map(esc).join(' · ') + '</small>' +
+        '<span class="tt" role="button" tabindex="0" title="' + (it.note ? 'Edit or clear the note' : 'Add a note') + '" aria-label="' + (urg ? URG[urg].label + ': ' : '') + esc(it.text) + (it.note ? '. Note: ' + esc(it.note) + '. Edit note' : '. Add a note') + '">' + esc(it.text) + '<small>' + (tag && it.section ? '<span class="ttag">' + esc(it.section) + '</span>' : '') + [it.ref, it.owner && OWNER[it.owner] ? 'for ' + OWNER[it.owner] : ''].filter(Boolean).map(esc).join(' · ') + '</small>' +
         (it.note ? '<small class="tnote"><span aria-hidden="true">📝</span> ' + esc(it.note) + '</small>' : '') + '</span>' +
         '<span class="due ' + (due && !it.done ? due.cls : '') + '">' + (it.meta && it.meta.kind === 'followup' && !it.done ? '<button type="button" class="tdraft" data-draft>Write email</button> ' : '') + (due ? esc(due.txt) : '') + '</span>' +
         '<button type="button" class="x" aria-label="Delete: ' + esc(it.text) + '">×</button>';
@@ -1609,7 +1623,9 @@
     e.preventDefault(); var t = $('todoText').value.trim(); if (!t) return;
     todoCall({ action: 'add', text: t, section: $('todoSec').value, due: $('todoDue').value, owner: $('todoFor').value }).then(function () { $('todoText').value = ''; $('todoDue').value = ''; $('todoText').focus(); });
   };
-  $('todoFilt').onchange = function () { todoTab = this.value; renderTodos(); };
+  // Collapse all / Expand all: the groups showing in the list right now
+  $('todoCollapse').onclick = function () { todoKeys.forEach(function (k) { setShut(k, true); }); renderTodos(); };
+  $('todoExpand').onclick = function () { todoKeys.forEach(function (k) { setShut(k, false); }); renderTodos(); };
   $('todoShowDone').onclick = function () { showDone = !showDone; renderTodos(); };
   $('todoWho').querySelectorAll('button').forEach(function (b) { b.onclick = function () { todoWho = b.dataset.who; renderTodos(); }; });
   $('todoEditSec').onclick = function () {
