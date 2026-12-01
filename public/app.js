@@ -1589,7 +1589,7 @@
       li.innerHTML = '<input type="checkbox"' + (it.done ? ' checked' : '') + ' aria-label="Done: ' + esc(it.text) + '">' +
         '<span class="tt" role="button" tabindex="0" title="' + (it.note ? 'Edit or clear the note' : 'Add a note') + '" aria-label="' + (urg ? URG[urg].label + ': ' : '') + esc(it.text) + (it.note ? '. Note: ' + esc(it.note) + '. Edit note' : '. Add a note') + '">' + esc(it.text) + '<small>' + (tag && it.section ? '<span class="ttag">' + esc(it.section) + '</span>' : '') + [it.ref, it.owner && OWNER[it.owner] ? 'for ' + OWNER[it.owner] : ''].filter(Boolean).map(esc).join(' · ') + '</small>' +
         (it.note ? '<small class="tnote"><span aria-hidden="true">📝</span> ' + esc(it.note) + '</small>' : '') + '</span>' +
-        '<span class="due ' + (due && !it.done ? due.cls : '') + '">' + (it.meta && it.meta.kind === 'followup' && !it.done ? '<button type="button" class="tdraft" data-draft>Write email</button> ' : '') + (due ? esc(due.txt) : '') + '</span>' +
+        '<span class="due ' + (due && !it.done ? due.cls : '') + '">' + (it.meta && it.meta.kind === 'followup' && !it.done ? '<button type="button" class="tdraft" data-draft>Write email</button> ' : '') + pylonBtn(it) + (due ? esc(due.txt) : '') + '</span>' +
         '<button type="button" class="x" aria-label="Delete: ' + esc(it.text) + '">×</button>';
       li.querySelector('input').onchange = function (ev) {
         var cb = ev.target, m = cb.checked && /^Book the install date with (.+?)(\s*\(|$)/i.exec(it.text);
@@ -1617,7 +1617,73 @@
         openDrawer('chat');
         ask('Write follow-up email ' + m.stage + ' of ' + m.of + ' for ' + m.customer + (m.email ? ' (' + m.email + ')' : '') + ' about their proposal (Pylon project ' + m.projectId + ', sent about ' + m.sentDays + ' days ago). This one should be ' + m.brief + '. Look up the proposal for the system and price, keep it short and friendly, and send it with gmail_send so I can check it and approve it once (don\'t make a Gmail draft).' + (m.email ? '' : ' There is no email address in Pylon for them, so ask me for it.'));
       };
+      var pbtn = li.querySelector('[data-pylon]');
+      if (pbtn) pbtn.onclick = function () { pylonCreate(it); };
       list.appendChild(li);
+  }
+  // "Create in Pylon" on open "Send Pylon proposal to …" to-dos in Quoting - Send proposal (Will asked for this).
+  // The customer's details come from the to-do; the project is set up uncommitted (no credits) after you confirm.
+  var PYLON_BUSY = {}, PYLON_MADE = {};   // to-do id → 'Checking Pylon…' / 'Creating…'; to-do id → project link once created
+  var PYLON_STREET = /\d+[a-z]?\s+[a-z' ]+\b(st|street|rd|road|ave|avenue|ct|court|cres|crescent|dr|drive|pde|parade|pl|place|way|lane|ln|bvd|blvd|boulevard|hwy|highway|cl|close|tce|terrace|gr|grove|cct|circuit|sq|square|rise|walk|track|trk)\b\.?/i;
+  var pylonLink = function (id) { return 'https://app.getpylon.com/projects/' + encodeURIComponent(id); };
+  var isProposalTodo = function (it) { return !it.done && /^send pylon proposal to\b/i.test(it.text || '') && /send proposal/i.test(it.section || ''); };
+  // { customer_name, street, suburb, state, postcode, phone, email }, or { missing: why } when there's no real address
+  function pylonDetails(it) {
+    var m = it.meta || {}, note = it.note || '';
+    var t = String(it.text || '').replace(/^send pylon proposal to\s+/i, ''), pm = /^(.+?)\s*\((.*)\)\s*$/.exec(t);
+    var name = (m.customer || (pm ? pm[1] : t.split(',')[0]) || '').trim();
+    var addr = String(m.address || (pm ? pm[2] : t.split(',').slice(1).join(',')) || '').replace(/,?\s*(australia|aus)\.?\s*$/i, '').trim();
+    var noteVal = function (label) { var x = new RegExp('^' + label + ':\\s*(.+)$', 'im').exec(note); return x && !/not in the booking/i.test(x[1]) ? x[1].trim() : ''; };
+    var d = {
+      customer_name: name,
+      phone: m.phone || noteVal('Phone') || ((/(?:\+?61[\s-]?|\b0)[2-478](?:[\s-]?\d){8}\b/.exec(note) || [])[0] || ''),
+      email: m.email || ((/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.exec(note) || [])[0] || '')
+    };
+    if (m.addressToConfirm || /confirm/i.test(addr) || !PYLON_STREET.test(addr)) return { missing: 'This to-do has no street address yet. Add it to the to-do first.' };
+    var pc = /\b(\d{4})\s*$/.exec(addr); if (!pc) return { missing: 'The address has no postcode. Add it to the to-do first.' };
+    // "14 Grevillea Cres, Tarneit VIC 3029", "Unit 2, 5 Main Rd, Point Cook, Victoria 3030" or "5 Main Rd Point Cook 3030"
+    var rest = addr.slice(0, pc.index).replace(/[,\s]+$/, ''), st = /(?:,\s*|\s+)(vic|victoria|nsw|new south wales|qld|queensland|sa|south australia|wa|western australia|tas|tasmania|act|nt)\.?$/i.exec(rest);
+    if (st) rest = rest.slice(0, st.index);
+    var parts = rest.split(',').map(function (x) { return x.trim(); }).filter(Boolean), at = 0;
+    parts.some(function (x, i) { at = i; return PYLON_STREET.test(x); });
+    var street = parts.slice(0, at + 1).join(', '), suburb = parts.slice(at + 1).join(' ');
+    if (!suburb) { var sm = PYLON_STREET.exec(street); if (!sm) return { missing: 'Eltra couldn’t read the street from the address. Check it on the to-do.' }; suburb = street.slice(sm.index + sm[0].length).trim(); street = street.slice(0, sm.index + sm[0].length).trim(); }
+    if (!suburb) return { missing: 'The address has no suburb. Add it to the to-do first.' };
+    d.street = street; d.suburb = suburb; d.state = st ? st[1] : 'Victoria'; d.postcode = pc[1];
+    return d;
+  }
+  function pylonBtn(it) {
+    if (!isProposalTodo(it)) return '';
+    if (PYLON_BUSY[it.id]) return '<button type="button" class="tdraft" disabled>' + esc(PYLON_BUSY[it.id]) + '</button> ';
+    if (PYLON_MADE[it.id]) return '<a class="tdraft" href="' + esc(PYLON_MADE[it.id]) + '" target="_blank" rel="noopener">Created - open in Pylon</a> ';
+    var had = /Pylon project id:\s*([\w-]+)/i.exec(it.note || '');
+    if (had) return '<a class="tdraft" href="' + esc(pylonLink(had[1])) + '" target="_blank" rel="noopener">Open in Pylon</a> ';
+    var d = pylonDetails(it);
+    if (d.missing) return '<button type="button" class="tdraft" disabled title="' + esc(d.missing) + '">Address needed</button> ';
+    return '<button type="button" class="tdraft" data-pylon title="Set up this customer’s Pylon project (no credits used)">Create in Pylon</button> ';
+  }
+  function pylonCreate(it) {
+    var d = pylonDetails(it); if (d.missing) return;
+    var busy = function (txt) { if (txt) PYLON_BUSY[it.id] = txt; else delete PYLON_BUSY[it.id]; renderTodos(); };
+    var done = function (r) { if (r.todos) todos = r.todos; busy(''); return r; };
+    var fail = function (e) { busy(''); $('todoErr').textContent = e.message; $('todoErr').hidden = false; };
+    $('todoErr').hidden = true;
+    busy('Checking Pylon…');
+    // first check Pylon for a project for this customer, so a second one is never made
+    api('todos', { method: 'POST', body: { action: 'pylon', step: 'check', id: it.id, details: d } }).then(done).then(function (r) {
+      // already in Pylon: its id is now in the to-do's note, so the button has become "Open in Pylon"
+      if (r.exists) { $('vHint').textContent = d.customer_name + ' already has a Pylon project, so no new one was made. Use Open in Pylon on the to-do.'; return; }
+      var ok = confirm('Create a Pylon project for ' + d.customer_name + '?\n\n' + [d.street, d.suburb, d.state, d.postcode].join(', ') +
+        (d.phone || d.email ? '\n' + [d.phone, d.email].filter(Boolean).join(' · ') : '') +
+        '\n\nIt waits in Pylon under "Awaiting activation", so no credits are used until you confirm the location there. Set the phases and roof details in Pylon.');
+      if (!ok) return;
+      busy('Creating…');
+      return api('todos', { method: 'POST', body: { action: 'pylon', step: 'create', id: it.id, details: d } }).then(function (r2) {
+        if (r2.created) PYLON_MADE[it.id] = r2.link;
+        done(r2);
+        $('vHint').textContent = r2.created ? 'Pylon project set up for ' + d.customer_name + '. Confirm the pin in Pylon › Awaiting activation to start designing.' : d.customer_name + ' already has a Pylon project, so no new one was made.';
+      });
+    }).catch(fail);
   }
   function todoCall(body) {
     $('todoErr').hidden = true;
