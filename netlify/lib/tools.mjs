@@ -498,7 +498,7 @@ async function findSheet(which) {
 }
 tool({
   name: 'sheets_read', group: 'google',
-  description: 'Read a Google Sheet. Eltra’s price list is the "System Pricing" sheet (pass sheet "pricing"). Its tabs: "Solar Only Single Phase", "Solar Only Three Phase", "Battery Only Single Phase", "Battery Only Three Phase" (cost build-up: inverter, panels or modules, labour, accessories, totals ex and incl GST, before rebates), "Rebates" (STC price) and "App feed" (what the quote app uses: final prices incl GST before rebates, settings, extras). Without a range it lists the tabs and returns the first part of the first tab; with a range (e.g. "\'Battery Only Single Phase\'!A1:J20" or just a tab name) it returns those cells. Read-only.',
+  description: 'Read a Google Sheet. Eltra’s price list is the "System Pricing" sheet (pass sheet "pricing"). Its tabs: "Solar Only Single Phase", "Solar Only Three Phase", "Battery Only Single Phase", "Battery Only Three Phase" (cost build-up: inverter, panels or modules, labour, accessories, totals ex and incl GST, before rebates), "Rebates" (STC price) and "App feed" (what the quote app uses: final prices incl GST before rebates, settings, extras). Without a range it lists the tabs and returns the first part of the first tab; with a range (e.g. "\'Battery Only Single Phase\'!A1:J20" or just a tab name) it returns those cells. Read-only: to change a cost in the System Pricing sheet use sheets_write.',
   input_schema: { type: 'object', properties: { sheet: { type: 'string', description: 'Sheet name, link or id. "pricing" for the System Pricing sheet.' }, range: { type: 'string', description: 'A1 range or tab name' } }, required: ['sheet'] },
   async run({ sheet, range }) {
     const id = await findSheet(sheet);
@@ -510,6 +510,65 @@ tool({
     let rows = (v.values || []).filter((row) => row.some((c) => String(c).trim() !== ''));
     const total = rows.length; rows = rows.slice(0, 200);
     return { title: meta.properties && meta.properties.title, tabs, range: v.range, rows, note: total > 200 ? 'Showing the first 200 of ' + total + ' rows; ask for a smaller range.' : undefined };
+  }
+});
+// Writing is limited to the System Pricing sheet, to plain input cells (never a cell holding a formula), max 50 cells.
+const colNum = (s) => s.toUpperCase().split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+const colName = (n) => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+const tabRef = (tab) => "'" + String(tab).replace(/'/g, "''") + "'";
+async function pricingWritePlan(i) {
+  const tab = String(i.tab || '').trim().replace(/^'|'$/g, '');
+  if (!tab) throw new Error('Please say which tab of the System Pricing sheet. Nothing was changed.');
+  const m = String(i.range || '').trim().replace(/^.*!/, '').replace(/\$/g, '').match(/^([A-Za-z]{1,3})(\d{1,4})(?::([A-Za-z]{1,3})(\d{1,4}))?$/);
+  if (!m) throw new Error('The range must be a cell or block of cells like "C5" or "C5:D8" (no whole rows or columns). Nothing was changed.');
+  const c1 = colNum(m[1]), r1 = +m[2], c2 = m[3] ? colNum(m[3]) : c1, r2 = m[4] ? +m[4] : r1;
+  if (c2 < c1 || r2 < r1 || r1 < 1) throw new Error('That range is back to front. Nothing was changed.');
+  const rows = r2 - r1 + 1, cols = c2 - c1 + 1;
+  if (rows * cols > 50) throw new Error('That’s more than 50 cells at once. Please change a smaller block. Nothing was changed.');
+  let vals = i.values;
+  if (!Array.isArray(vals)) vals = [[vals]];
+  else if (!vals.some(Array.isArray)) vals = rows === 1 ? [vals] : vals.map((v) => [v]);
+  if (vals.length !== rows || vals.some((r) => !Array.isArray(r) || r.length !== cols)) throw new Error('The new values must fill the range exactly: ' + rows + ' row(s) of ' + cols + ' cell(s). Nothing was changed.');
+  vals = vals.map((r) => r.map((v) => (v === null || v === undefined ? '' : typeof v === 'number' ? v : String(v))));
+  if (vals.some((r) => r.some((v) => typeof v === 'string' && /^\s*[=@]/.test(v)))) throw new Error('Eltra only types in plain values, not formulas. Nothing was changed.');
+  const meta = await g(SHEETS + '/' + PRICING_ID + '?fields=sheets.properties.title');
+  const tabs = (meta.sheets || []).map((x) => x.properties.title);
+  const realTab = tabs.find((t) => t.toLowerCase() === tab.toLowerCase());
+  if (!realTab) throw new Error('There’s no tab called "' + tab + '" in the System Pricing sheet (tabs: ' + tabs.join(', ') + '). Nothing was changed.');
+  const range = tabRef(realTab) + '!' + colName(c1) + r1 + (rows * cols > 1 ? ':' + colName(c2) + r2 : '');
+  const get = (opt) => g(SHEETS + '/' + PRICING_ID + '/values/' + encodeURIComponent(range) + '?valueRenderOption=' + opt).then((v) => v.values || []);
+  const [shown, formulas] = await Promise.all([get('FORMATTED_VALUE'), get('FORMULA')]);
+  const cells = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const f = (formulas[r] || [])[c];
+    cells.push({ cell: colName(c1 + c) + (r1 + r), old: (shown[r] || [])[c] ?? '', new: vals[r][c], formula: typeof f === 'string' && f.startsWith('=') ? f : null });
+  }
+  return { tab: realTab, range, values: vals, cells, r1, r2 };
+}
+tool({
+  name: 'sheets_write', group: 'google', action: true,
+  description: 'Change input cells in the System Pricing sheet (only that sheet), e.g. a panel, inverter, battery or labour cost. Read the tab with sheets_read first to find the right cell. Give the tab name, an A1 range on that tab (e.g. "C5" or "C5:C7") and the new values (one value, or rows of values matching the range). Only plain values are typed in: it refuses cells that hold a formula and never writes formulas, so totals keep calculating themselves. Up to 50 cells. Afterwards it returns the changed rows and the "App feed" tab, so check and tell Will how the totals incl GST changed.',
+  input_schema: {
+    type: 'object', properties: {
+      tab: { type: 'string', description: 'Tab name, e.g. "Solar Only Single Phase"' },
+      range: { type: 'string', description: 'Cell or block on that tab, e.g. "C5" or "C5:D6"' },
+      values: { description: 'New value(s): a single value, a list for one row/column, or a list of rows', anyOf: [{ type: ['string', 'number'] }, { type: 'array', items: { anyOf: [{ type: ['string', 'number'] }, { type: 'array', items: { type: ['string', 'number'] } }] } }] }
+    }, required: ['tab', 'range', 'values']
+  },
+  async describe(i) {
+    const p = await pricingWritePlan(i);
+    const lines = ['System Pricing › ' + p.tab].concat(p.cells.map((c) => c.cell + ': ' + (c.old === '' ? '(empty)' : c.old) + ' → ' + (c.new === '' ? '(empty)' : c.new) + (c.formula ? '  (formula cell, won’t be changed)' : '')));
+    if (p.cells.some((c) => c.formula)) lines.push('Some of these cells hold formulas, so this will be refused. Nothing will be changed.');
+    return { title: 'Update the pricing sheet', lines };
+  },
+  async run(i) {
+    const p = await pricingWritePlan(i);
+    const f = p.cells.filter((c) => c.formula);
+    if (f.length) throw new Error(f.map((c) => c.cell).join(', ') + ' hold' + (f.length === 1 ? 's' : '') + ' a formula (' + clip(f[0].formula, 80) + '). Eltra only changes input cells. Nothing was changed.');
+    const w = await g(SHEETS + '/' + PRICING_ID + '/values/' + encodeURIComponent(p.range) + '?valueInputOption=USER_ENTERED', { method: 'PUT', body: JSON.stringify({ range: p.range, majorDimension: 'ROWS', values: p.values }) });
+    const read = (r) => g(SHEETS + '/' + PRICING_ID + '/values/' + encodeURIComponent(r) + '?valueRenderOption=FORMATTED_VALUE').then((v) => ({ range: v.range, rows: (v.values || []).filter((row) => row.some((c) => String(c).trim() !== '')).slice(0, 200) })).catch((e) => ({ range: r, error: e.message }));
+    const [changed, feed] = await Promise.all([read(tabRef(p.tab) + '!A' + p.r1 + ':Z' + p.r2), read("'App feed'!A1:Z200")]);
+    return { updated: true, cells_updated: w.updatedCells || p.cells.length, changes: p.cells.map((c) => ({ cell: c.cell, was: c.old, now: c.new })), changed_rows: changed, app_feed: feed, note: 'Check the totals incl GST in these rows and the App feed tab, and tell Will what changed.' };
   }
 });
 tool({
