@@ -1,13 +1,23 @@
-// To-do lists by section (DNSP, Quoting, Order stock, …), shared by the dashboard and Eltra.
+// To-do lists by section (Grid & Compliance, Quoting, Order stock, …), shared by the dashboard and Eltra.
 import { store, currentUser, USERS } from './util.mjs';
 import crypto from 'node:crypto';
 
 const KEY = 'todos';
 const DEFAULT_SECTIONS = ['DNSP', 'Quoting', 'Order stock', 'Install dates', 'Accounts', 'Socials', 'Admin'];
 const ETHAN_SECTIONS = ['Install dates', 'Accounts', 'Socials'];
-// DNSP is split into these sub-sections (Will asked for this), always shown together in this order
+// DNSP was split into these sub-sections (Will asked for this); only used by the old one-off split below
 const DNSP_SUBS = ['DNSP - Pre approval', 'DNSP - Grid connection', 'DNSP - Solar Vic', 'DNSP - Retailer request'];
-const DNSP_ORDER = ['DNSP - Solar Vic', 'DNSP - Pre approval', 'DNSP - CES', 'DNSP - Grid connection', 'DNSP - Retailer request'];   // the order the jobs happen
+// The DNSP sections are now "Grid & Compliance" (Will asked for this: STCs and CES aren't strictly DNSP jobs).
+// Its sub-sections are always shown together in this order, the order the jobs happen.
+export const GC = 'Grid & Compliance';
+export const STC_SECTION = GC + ' - STCs';
+const GC_ORDER = [GC + ' - Solar Vic', GC + ' - Pre approval', GC + ' - CES', STC_SECTION, GC + ' - Grid connection', GC + ' - Retailer request'];
+const GC_RE = /^grid\s*&\s*compliance\b/i;
+// old names still work: "DNSP" → "Grid & Compliance", "DNSP - CES" → "Grid & Compliance - CES" (any case or dash)
+export function sectionAlias(name) {
+  const n = String(name ?? '').trim(), m = n.match(/^dnsp\s*(?:[-–—:]\s*(.+))?$/i);
+  return m ? GC + (m[1] ? ' - ' + m[1].trim() : '') : n;
+}
 // Ethan looks after stock, socials, install dates and accounts/invoicing
 const ETHAN_WORK = /(stock|install date|booking|account|invoic|social)/i;
 // who a to-do is for: 'will', 'ethan' or 'both'
@@ -38,9 +48,12 @@ export async function loadTodos() {
   if (!d.teamSections) ETHAN_SECTIONS.forEach((x) => { if (!sections.some((y) => y.toLowerCase() === x.toLowerCase())) sections.splice(Math.max(0, sections.length - 1), 0, x); });   // one-off: add Ethan's sections
   // one-off: split "DNSP" into its sub-sections and move the existing DNSP to-dos into the right one
   if (!d.dnspSplit) splitDnsp(sections, d.items || []);
-  sections = orderDnsp(sections, d.items || []);
   // one-off (Will asked for this): the install-day "Create the CES" to-dos used to be added under Grid connection; move the open ones to DNSP - CES
   if (!d.cesMoved) (d.items || []).forEach((x) => { if (!x.done && /^create the ces\b/i.test(x.text || '') && keyOf(x.section) === keyOf('DNSP - Grid connection')) x.section = 'DNSP - CES'; });
+  // DNSP → Grid & Compliance: every section and to-do (open or done) under an old DNSP name moves to the matching new one
+  sections = [...new Set(sections.map(sectionAlias))];
+  (d.items || []).forEach((x) => { x.section = sectionAlias(x.section); });
+  sections = orderGc(sections, d.items || []);
   // to-dos from before Ethan joined have no owner: give his kind of work to him, the rest to Will
   const guessOwner = (x) => ETHAN_WORK.test(x.section || '') || /(book the install|install date|order stock|invoice|xero|myob|instagram|facebook)/i.test(x.text || '') ? 'ethan' : 'will';
   // (older to-dos have no 'by' field; ones you've deliberately reassigned are marked ownerSet)
@@ -65,20 +78,21 @@ function splitDnsp(sections, items) {
   // keep plain "DNSP" only while something is still in it
   if (!items.some((x) => /^dnsp$/i.test(x.section || ''))) sections.splice(sections.findIndex((s) => /^dnsp$/i.test(s)), 1);
 }
-// Will asked for this: the DNSP sub-sections always sit together in DNSP_ORDER, even when empty.
-// Any other "DNSP - …" sub-sections follow them; every other section keeps its place.
-function orderDnsp(sections, items) {
+// Will asked for this: the Grid & Compliance sub-sections always sit together in GC_ORDER, even when empty.
+// Any other "Grid & Compliance - …" sub-sections follow them; every other section keeps its place.
+function orderGc(sections, items) {
   const k = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const isDnsp = (s) => /^dnsp\s*([-–—:].*)?$/i.test(s);
-  // a stored name that's the same as a fixed one bar case/spacing ("DNSP - Ces") becomes the fixed one, with its to-dos
-  const fixed = (s) => DNSP_ORDER.find((n) => k(n) === k(s));
+  const isGc = (s) => /^grid\s*&\s*compliance\s*([-–—:].*)?$/i.test(s);
+  const isPlain = (s) => /^grid\s*&\s*compliance$/i.test(s);
+  // a stored name that's the same as a fixed one bar case/spacing ("Grid & Compliance - Ces") becomes the fixed one, with its to-dos
+  const fixed = (s) => GC_ORDER.find((n) => k(n) === k(s));
   items.forEach((x) => { const f = fixed(x.section); if (f) x.section = f; });
-  const at = sections.findIndex(isDnsp), start = at < 0 ? 0 : at;
-  const plain = sections.filter((s) => /^dnsp$/i.test(s));
-  const extra = sections.filter((s) => isDnsp(s) && !/^dnsp$/i.test(s) && !fixed(s));
-  const others = sections.filter((s) => !isDnsp(s));
-  const before = sections.slice(0, start).filter((s) => !isDnsp(s));
-  return [...before, ...plain, ...DNSP_ORDER, ...extra, ...others.slice(before.length)];
+  const at = sections.findIndex(isGc), start = at < 0 ? 0 : at;
+  const plain = sections.filter(isPlain);
+  const extra = sections.filter((s) => isGc(s) && !isPlain(s) && !fixed(s));
+  const others = sections.filter((s) => !isGc(s));
+  const before = sections.slice(0, start).filter((s) => !isGc(s));
+  return [...before, ...plain, ...GC_ORDER, ...extra, ...others.slice(before.length)];
 }
 const save = (d) => store().setJSON(KEY, d);
 // One write at a time: each change loads, edits and saves the list before the next starts,
@@ -86,11 +100,19 @@ const save = (d) => store().setJSON(KEY, d);
 let queue = Promise.resolve();
 const serial = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
 
-// match a section loosely: "dnsp", "stock", "order" → the right one; unknown names become a new section.
-// "Parent - Sub" names (e.g. "DNSP - Pre approval") are their own section, never folded into the parent.
+// match a section loosely: "grid", "stock", "order" → the right one; unknown names become a new section.
+// "Parent - Sub" names (e.g. "Grid & Compliance - Pre approval") are their own section, never folded into the parent.
+// Old DNSP names ("DNSP - Pre approval", "DNSP") are aliases for the Grid & Compliance ones.
 const keyOf = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+// Grid & Compliance words go to the matching sub-section if there is one
+function gcSub(d, low) {
+  const gc = (re) => d.sections.find((s) => GC_RE.test(s) && re.test(s.replace(GC_RE, '')));
+  return (/pre.?approv/.test(low) && gc(/pre.?approv/i)) || (/(\bstcs?\b|small.?scale)/.test(low) && gc(/\bstcs?\b/i)) || (/(grid|connection)/.test(low) && gc(/grid/i))
+    || (/solar ?vic/.test(low) && gc(/solar ?vic/i)) || (/retailer/.test(low) && gc(/retailer/i))
+    || (/(\bces\b|electrical safety)/.test(low) && gc(/\bces\b/i)) || null;
+}
 function pickSection(d, name, create) {
-  const n = str(name, 40); if (!n) return d.sections[0];
+  const n = str(sectionAlias(name), 40); if (!n) return d.sections[0];
   const low = n.toLowerCase(), key = keyOf(n);
   const exact = d.sections.find((s) => s.toLowerCase() === low) || (key && d.sections.find((s) => keyOf(s) === key));
   if (exact) return exact;
@@ -98,19 +120,18 @@ function pickSection(d, name, create) {
   if (sub) {
     const pk = keyOf(sub[1]), parent = d.sections.find((s) => keyOf(s) === pk || keyOf(s.split(/\s+-\s+/)[0]) === pk);
     if (parent) {
+      const near = GC_RE.test(parent) && gcSub(d, sub[2].toLowerCase());   // "Grid & Compliance - STC" → the STCs one
+      if (near) return near;
       const name2 = parent.split(/\s+-\s+/)[0] + ' - ' + sub[2].trim();
       if (!create) return parent;
       let at = -1; d.sections.forEach((s, i) => { if (keyOf(s.split(/\s+-\s+/)[0]) === pk) at = i; });   // after the parent and its other sub-sections
       d.sections.splice(at + 1, 0, name2); return name2;
     }
   }
-  // DNSP words go to the matching DNSP sub-section if there is one
-  const dnspSub = (/pre.?approv/.test(low) && d.sections.find((s) => /^dnsp\b.*pre.?approv/i.test(s))) || (/(grid|connection)/.test(low) && d.sections.find((s) => /^dnsp\b.*grid/i.test(s)))
-    || (/solar ?vic/.test(low) && d.sections.find((s) => /^dnsp\b.*solar ?vic/i.test(s))) || (/retailer/.test(low) && d.sections.find((s) => /^dnsp\b.*retailer/i.test(s)))
-    || (/(\bces\b|electrical safety)/.test(low) && d.sections.find((s) => /^dnsp\b.*\bces\b/i.test(s)));
+  const dnspSub = gcSub(d, GC_RE.test(n) ? low.replace(GC_RE, '') : low);
   const hit = dnspSub || d.sections.find((s) => s.toLowerCase().includes(low) || low.includes(s.toLowerCase()))
     || (/(stock|order|buy|supplier)/.test(low) && d.sections.find((s) => /stock/i.test(s))) || (/(quote|proposal|pylon)/.test(low) && d.sections.find((s) => /quot/i.test(s)))
-    || (/(dnsp|pre.?approval|grid|powercor|citipower|jemena|ausnet|united)/.test(low) && d.sections.find((s) => /dnsp/i.test(s)))
+    || (/(dnsp|pre.?approval|grid|compliance|powercor|citipower|jemena|ausnet|united)/.test(low) && d.sections.find((s) => GC_RE.test(s)))
     || (/(book|schedul|install date|calendar)/.test(low) && d.sections.find((s) => /install date|book/i.test(s)))
     || (/(account|invoice|xero|myob|bill|payment|bas|gst)/.test(low) && d.sections.find((s) => /account/i.test(s)))
     || (/(social|facebook|instagram|post|insta|fb)/.test(low) && d.sections.find((s) => /social/i.test(s)));
@@ -146,14 +167,14 @@ function updateOne(d, id, patch) {
   }
   return it;
 }
-// DNSP pipeline (Will asked for this): ticking off a step leaves it in the done history and puts an open
+// Grid & Compliance pipeline (Will asked for this): ticking off a step leaves it in the done history and puts an open
 // to-do for the same customer in the next step, so the job stays on the list until the retailer request is done.
 const DNSP_NEXT = [
-  { from: 'DNSP - Pre approval', to: 'DNSP - Grid connection', text: 'Grid connection' },
-  { from: 'DNSP - Grid connection', to: 'DNSP - Retailer request', text: 'Confirm meter reconfigured' }
+  { from: GC + ' - Pre approval', to: GC + ' - Grid connection', text: 'Grid connection' },
+  { from: GC + ' - Grid connection', to: GC + ' - Retailer request', text: 'Confirm meter reconfigured' }
 ];
 // who a to-do is about: its ref without the " · auto" tag (else the customer saved on it)
-const customerOf = (x) => String(x.ref || (x.meta && x.meta.customer) || '').replace(/\s*·\s*auto\s*$/i, '').trim().toLowerCase();
+export const customerOf = (x) => String(x.ref || (x.meta && x.meta.customer) || '').replace(/\s*·\s*auto\s*$/i, '').trim().toLowerCase();
 function dnspNextStep(d, it) {
   const step = DNSP_NEXT.find((s) => keyOf(s.from) === keyOf(it.section));
   if (!step) return null;
@@ -188,7 +209,7 @@ export const addTodos = (items) => batch(Array.isArray(items) ? items : [], addO
 export const updateTodos = (updates) => batch(Array.isArray(updates) ? updates : [], (d, u) => updateOne(d, u && u.id, u || {}));
 export const deleteTodo = (id) => serial(async () => { const d = await loadTodos(); d.items = d.items.filter((x) => x.id !== id); await save(d); });
 export const setSections = (list) => serial(async () => {
-  const d = await loadTodos(), clean = [...new Set((Array.isArray(list) ? list : []).map((s) => str(s, 40)).filter(Boolean))].slice(0, 16);
+  const d = await loadTodos(), clean = [...new Set((Array.isArray(list) ? list : []).map((s) => str(sectionAlias(s), 40)).filter(Boolean))].slice(0, 16);
   if (!clean.length) throw new Error('Keep at least one section');
   d.items.forEach((it) => { if (!clean.includes(it.section)) it.section = clean[0]; });
   d.sections = clean; await save(d); return d;

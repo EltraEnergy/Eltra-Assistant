@@ -10,8 +10,10 @@
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 
   // ================= collapsible sections =================
-  // which panels and to-do section headers are folded away, remembered on this device: { 'panel:calH': true, 'todo:DNSP': true, … }
+  // which panels and to-do section headers are folded away, remembered on this device: { 'panel:calH': true, 'todo:Grid & Compliance - CES': true, … }
   var SHUT = load('eltra-collapsed', {}) || {};
+  // the DNSP sections are now Grid & Compliance: keep the ones folded away folded
+  Object.keys(SHUT).forEach(function (k) { var n = k.replace(/^todo:DNSP\b/i, 'todo:Grid & Compliance'); if (n !== k) { SHUT[n] = SHUT[k]; delete SHUT[k]; } });
   function isShut(k) { return !!SHUT[k]; }
   function setShut(k, v) { if (v) SHUT[k] = true; else delete SHUT[k]; save('eltra-collapsed', SHUT); }
   // every dashboard panel with a heading gets a click-to-collapse arrow and a count (the improvement ideas panel already has its own)
@@ -1479,6 +1481,7 @@
 
   // ================= to-do list =================
   var todos = { sections: [], items: [] }, todoTab = load('eltra-todo-tab', 'All') || 'All', showDone = false, todoWho = 'mine', todoKeys = [];
+  todoTab = String(todoTab).replace(/^(\*?)DNSP\b/i, '$1Grid & Compliance');   // the DNSP sections are now Grid & Compliance: keep a saved button picked
   function mine(x) { return !x.owner || x.owner === me.user || x.owner === 'both'; }
   var OWNER = { will: 'Will', ethan: 'Ethan', both: 'Both' };
   function todoDueText(d) {
@@ -1497,7 +1500,7 @@
     var days = Math.round((Date.parse(x.due + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 864e5);
     return days <= 0 ? 'red' : days <= 3 ? 'yellow' : 'green';
   }
-  // "Parent - Sub" sections (e.g. "DNSP - Pre approval") group under one parent button along the top. The stored names don't change.
+  // "Parent - Sub" sections (e.g. "Grid & Compliance - Pre approval") group under one parent button along the top. The stored names don't change.
   // todoTab is the selected section button: 'All', a section name, or '*' + parent name for a whole parent.
   function secParts(sname) { var m = /^(.+?)\s+-\s+(.+)$/.exec(sname || ''); return m ? { parent: m[1], sub: m[2] } : null; }
   function todoGroups() {
@@ -1537,7 +1540,7 @@
     var selParent = function (g) { return todoTab === '*' + g.name || g.secs.indexOf(todoTab) >= 0; };
     chip(tabs, 'All', 'All', todoTab === 'All');
     groups.forEach(function (g) { chip(tabs, g.name, g.subs ? '*' + g.name : g.name, selParent(g)); });
-    // DNSP / Quoting: their sub-section titles show under the row only while the parent is selected (fixed DNSP order)
+    // Grid & Compliance / Quoting: their sub-section titles show under the row only while the parent is selected (fixed Grid & Compliance order)
     var subs = $('todoSubs'), pg = groups.filter(function (g) { return g.subs && selParent(g); })[0];
     subs.textContent = ''; subs.hidden = !pg;
     if (pg) {
@@ -1562,7 +1565,7 @@
     var done = inTab.filter(function (x) { return x.done; }).sort(function (a, b) { return (b.doneAt || '') < (a.doneAt || '') ? -1 : 1; });
     panelCount('todoH', count('All'));
     // the list: "All" is one combined collapsible list (each to-do tagged with its section);
-    // a section shows its own collapsible group, and DNSP / Quoting show one collapsible group per sub-section
+    // a section shows its own collapsible group, and Grid & Compliance / Quoting show one collapsible group per sub-section
     var list = $('todoList'); list.textContent = '';
     var blocks = todoTab === 'All' ? [{ key: 'todo:~all', title: 'All to-dos', test: function () { return true; }, tag: true, empty: 'Nothing to do. Add one above, or ask Eltra to.' }]
       : inTabSecs.map(function (sname) { var p = secParts(sname); return { key: 'todo:' + sname, title: p && todoTab.charAt(0) === '*' ? p.sub : sname, test: function (x) { return x.section === sname; }, empty: 'Nothing in ' + sname + '.' }; });

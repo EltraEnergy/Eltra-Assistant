@@ -173,3 +173,10 @@ export async function jobFolderReport(d) {
   const untracked = active.filter((f) => !taken.has(f.id)).sort((a, b) => a.name.localeCompare(b.name)).map((f) => ({ name: f.name, link: folderUrl(f.id) }));
   return { location, untracked, updates };
 }
+
+// the customer folders in Active Jobs and Completed Jobs ({ id, name }), for matching a CES site address to a customer
+export async function jobFolderList() {
+  const roots = await jobFolderRoots();
+  const [active, completed] = await Promise.all([children(roots.active, true), children(roots.completed, true)]);
+  return active.concat(completed);
+}
