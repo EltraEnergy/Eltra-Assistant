@@ -1,7 +1,7 @@
 // Automatic to-dos, so nothing slips:
 //  • a Pylon proposal gets signed  → install booking and DNSP pre-approval to-dos (plus the welcome email to-do when WELCOME_EMAIL_TODO is on).
 //    The pre-approval has no due date until the install date is known, then it's due 7 days before and moves with it
-//  • a proposal has sat unsigned for 3+ days → a follow-up to-do (once per project)
+//  • a proposal has sat unsigned for 3+ days → a follow-up to-do in Quoting - Follow ups (day 3, 7 and 14)
 //  • a proposal or signed design includes Solar Victoria (battery rebate or interest-free loan) → a "Lodge Solar Victoria application" to-do (once per project)
 //  • an "Install - name" event appears in the calendar for a signed job → install date, DNSP pre-approval and stock to-dos, and a note to Will
 //  • every sales visit in Will's calendar (today and the last 7 days, checked hourly by functions/site-proposals.mjs) →
@@ -18,7 +18,7 @@
 //  • every Monday morning → "Do payroll", every Saturday morning → "Do ServiceM8" (Ethan, Accounts, due that day)
 // Runs on a schedule (functions/automations.mjs) and whenever the dashboard loads the to-do list (at most every 15 min).
 import { store, runAs, melbToday, melbDayStart } from './util.mjs';
-import { addTodo, loadTodos, updateTodo } from './todos.mjs';
+import { addTodo, loadTodos, updateTodo, FOLLOW_SECTION } from './todos.mjs';
 import { pylon, pylonReady, pylonProject, pylonDesign, DESIGN_FIELDS, toolByName, invitee, eventOut } from './tools.mjs';
 import { googleStatus, g, CAL, GMAIL } from './google.mjs';
 import { claudeJSON } from './claude.mjs';
@@ -91,7 +91,7 @@ async function followUpStep(s, p, name, google, today, budget) {   // google/bud
   if (s.followDay.count >= FOLLOW_PER_DAY) return false;            // today's quota used: next run tomorrow
   const st = STAGE[f.stage];
   // no email is written here: the Draft email button on this to-do asks Eltra to draft it in front of Will, for approval
-  const t = await addTodo({ owner: 'will', section: 'Quoting', text: st.text(name), due: today, ref: name + ' · auto', meta: { kind: 'followup', stage: f.stage + 1, of: STAGE.length, customer: name, email: (p.customer && p.customer.email) || '', projectId: p.id, brief: st.brief, sentDays: Math.round(sentDays) } });
+  const t = await addTodo({ owner: 'will', section: FOLLOW_SECTION, text: st.text(name), due: today, ref: name + ' · auto', meta: { kind: 'followup', stage: f.stage + 1, of: STAGE.length, customer: name, email: (p.customer && p.customer.email) || '', projectId: p.id, brief: st.brief, sentDays: Math.round(sentDays) } });
   s.follow[p.id] = { stage: f.stage + 1, lastAt: new Date().toISOString(), todoId: t.id };
   s.followDay.count++;
   return true;

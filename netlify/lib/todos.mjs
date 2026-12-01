@@ -18,6 +18,32 @@ export function sectionAlias(name) {
   const n = String(name ?? '').trim(), m = n.match(/^dnsp\s*(?:[-–—:]\s*(.+))?$/i);
   return m ? GC + (m[1] ? ' - ' + m[1].trim() : '') : n;
 }
+// Will asked for this: every proposal follow-up sits in its own sub-section under Quoting
+export const FOLLOW_SECTION = 'Quoting - Follow ups';
+const FOLLOW_TEXT = /^\s*(first check-?in|second follow-?up|last follow-?up|follow[\s-]?up\b)/i;
+const isFollowUp = (text, meta) => FOLLOW_TEXT.test(text || '') || !!(meta && meta.kind === 'followup');
+// "Follow ups" (any case or dash) is another name for it; so is plain "Quoting" when the to-do is a follow-up
+function followSection(section, text, meta) {
+  const k = keyOf(sectionAlias(section));
+  return /^followups?$/.test(k) || (k === 'quoting' && isFollowUp(text, meta)) ? FOLLOW_SECTION : section;
+}
+// make sure the Follow ups sub-section exists, straight after Quoting and its other sub-sections
+function ensureFollowSection(sections) {
+  if (sections.some((s) => keyOf(s) === keyOf(FOLLOW_SECTION))) return;
+  let at = -1; sections.forEach((s, i) => { if (keyOf(s.split(/\s+-\s+/)[0]) === 'quoting') at = i; });
+  if (at < 0) sections.push(FOLLOW_SECTION); else sections.splice(at + 1, 0, FOLLOW_SECTION);
+}
+// one-off (Will asked for this): open follow-up to-dos filed in plain "Quoting" or "Follow ups" move into Quoting - Follow ups;
+// an old top-level "Follow ups" section is dropped once nothing is left in it
+function moveFollowUps(sections, items) {
+  const from = (s) => { const k = keyOf(s); return k === 'quoting' || k === 'followups' || k === 'followup'; };
+  const moving = items.filter((x) => !x.done && from(x.section) && isFollowUp(x.text, x.meta));
+  if (moving.length) ensureFollowSection(sections);
+  const to = sections.find((s) => keyOf(s) === keyOf(FOLLOW_SECTION)) || FOLLOW_SECTION;
+  moving.forEach((x) => { x.section = to; });
+  const old = sections.findIndex((s) => keyOf(s) === 'followups' || keyOf(s) === 'followup');
+  if (old >= 0 && !items.some((x) => x.section === sections[old])) sections.splice(old, 1);
+}
 // Ethan looks after stock, socials, install dates and accounts/invoicing
 const ETHAN_WORK = /(stock|install date|booking|account|invoic|social)/i;
 // who a to-do is for: 'will', 'ethan' or 'both'
@@ -50,6 +76,7 @@ export async function loadTodos() {
   if (!d.dnspSplit) splitDnsp(sections, d.items || []);
   // one-off (Will asked for this): the install-day "Create the CES" to-dos used to be added under Grid connection; move the open ones to DNSP - CES
   if (!d.cesMoved) (d.items || []).forEach((x) => { if (!x.done && /^create the ces\b/i.test(x.text || '') && keyOf(x.section) === keyOf('DNSP - Grid connection')) x.section = 'DNSP - CES'; });
+  if (!d.followMoved) moveFollowUps(sections, d.items || []);
   // DNSP → Grid & Compliance: every section and to-do (open or done) under an old DNSP name moves to the matching new one
   sections = [...new Set(sections.map(sectionAlias))];
   (d.items || []).forEach((x) => { x.section = sectionAlias(x.section); });
@@ -58,7 +85,7 @@ export async function loadTodos() {
   const guessOwner = (x) => ETHAN_WORK.test(x.section || '') || /(book the install|install date|order stock|invoice|xero|myob|instagram|facebook)/i.test(x.text || '') ? 'ethan' : 'will';
   // (older to-dos have no 'by' field; ones you've deliberately reassigned are marked ownerSet)
   const items = (Array.isArray(d.items) ? d.items : []).map((x) => (x.by || x.ownerSet ? x : { ...x, owner: guessOwner(x) }));
-  return { sections, items, teamSections: true, dnspSplit: true, cesMoved: true };
+  return { sections, items, teamSections: true, dnspSplit: true, cesMoved: true, followMoved: true };
 }
 // which DNSP sub-section an old "DNSP" to-do belongs in (by what it says, then by the customers Will listed)
 function dnspSubFor(x) {
@@ -141,6 +168,8 @@ function pickSection(d, name, create) {
 }
 
 function addOne(d, { section, text, due, ref, owner, meta, note, urgency }) {
+  section = followSection(section, text, meta);
+  if (section === FOLLOW_SECTION) ensureFollowSection(d.sections);
   const item = { id: crypto.randomUUID().slice(0, 8), section: pickSection(d, section, true), text: str(text, 300), due: /^\d{4}-\d{2}-\d{2}$/.test(due || '') ? due : '', ref: str(ref, 200), owner: ownerOf(owner), by: currentUser(), done: false, createdAt: new Date().toISOString() };
   if (noteOf(note)) item.note = noteOf(note);
   if (urgencyOf(urgency)) item.urgency = urgencyOf(urgency);
