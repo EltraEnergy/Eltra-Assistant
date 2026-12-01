@@ -6,6 +6,7 @@
 //    into Active Jobs (or a new "<name> – <address>" folder is made there); missing subfolders are added and loose files go
 //    into Quote & bill
 //  • finished: the folder moves into Completed Jobs
+//  • tidy-up (hourly): dated customer folders left loose in Customer Quotes move into Quoted Jobs
 // The three folders are found by their ids (or by name inside Customer Quotes), then remembered in Netlify Blobs. Eltra
 // never makes its own Active Jobs or Completed Jobs. Drive calls use the signed-in Google account (automations run as Will).
 import { store } from './util.mjs';
@@ -172,6 +173,25 @@ export async function jobFolderReport(d) {
   }
   const untracked = active.filter((f) => !taken.has(f.id)).sort((a, b) => a.name.localeCompare(b.name)).map((f) => ({ name: f.name, link: folderUrl(f.id) }));
   return { location, untracked, updates };
+}
+
+// Tidy-up: dated customer folders ("2026-11-10 Sarah Nguyen – …") sitting loose in Customer Quotes move into Quoted Jobs.
+// Active Jobs, Completed Jobs and Quoted Jobs themselves (and anything not named YYYY-MM-DD …) are left alone. If Quoted
+// Jobs can't be found nothing moves (Eltra never makes its own). At most `max` folders per run. → { moved: [names] }
+export async function tidyLooseQuoteFolders(max = 15) {
+  const roots = await jobFolderRoots();
+  if (!roots.quoted) return { moved: [], skipped: 'Quoted Jobs not found' };
+  const keep = new Set([roots.quoted, roots.active, roots.completed].filter(Boolean));
+  const names = new Set(Object.values(ROOTS).map((r) => r.name.toLowerCase()));
+  const loose = (await children(roots.quotes, true))
+    .filter((f) => !keep.has(f.id) && !names.has(String(f.name).trim().toLowerCase()) && /^\s*\d{4}-\d{2}-\d{2}\b/.test(f.name));
+  const moved = [];
+  for (const f of loose.slice(0, max)) {
+    // only take it out of Customer Quotes (any other parent stays as it is)
+    await move(f.id, roots.quoted, roots.quotes);
+    moved.push(f.name);
+  }
+  return { moved };
 }
 
 // the customer folders in Active Jobs and Completed Jobs ({ id, name }), for matching a CES site address to a customer

@@ -545,7 +545,7 @@ tool({
 });
 tool({
   name: 'drive_create_folder', group: 'google', action: true,
-  description: 'Create a folder in Google Drive.',
+  description: 'Create a folder in Google Drive. A new customer folder ("YYYY-MM-DD Name – Address", e.g. from a sales visit or booking) goes in Customer Quotes › Quoted Jobs (parent_id 1DJbLBgjEweY_-xpPrLWqEoCCu2yVlX8D), not loose in Customer Quotes; first check Quoted Jobs, Active Jobs (1d0rJPuDDkewSQRbziI1l7-nf1yhrVyx6) and Completed Jobs (1Yre7ebCvohiyzquQHolFGf6KapcLjeTQ) for one with that customer\'s name so no duplicate is made.',
   input_schema: { type: 'object', properties: { name: { type: 'string' }, parent_id: { type: 'string' } }, required: ['name', 'parent_id'] },
   async describe({ name, parent_id }) { const [p] = await names([parent_id]); return { title: 'Create a Drive folder', lines: [name, 'Inside: ' + p] }; },
   async run({ name, parent_id }) { const f = await g(DRIVE + '/files?supportsAllDrives=true&fields=id,name,webViewLink', { method: 'POST', body: JSON.stringify({ name, mimeType: FOLDER, parents: [parent_id] }) }); return { folder_id: f.id, link: f.webViewLink }; }

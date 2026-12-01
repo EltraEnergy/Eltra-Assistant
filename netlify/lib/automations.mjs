@@ -15,6 +15,8 @@
 //  • a job is signed → its newest quote folder (Customer Quotes › Quoted Jobs, or loose in Customer Quotes) moves into
 //    Customer Quotes › Active Jobs (with its subfolders); once the DNSP commissioning to-do is ticked, the folder moves into
 //    Customer Quotes › Completed Jobs (see jobfolders.mjs)
+//  • hourly, dated customer folders ("YYYY-MM-DD Name …") left loose in Customer Quotes (e.g. made automatically from a
+//    sales visit) move into Customer Quotes › Quoted Jobs; Active, Completed and Quoted Jobs themselves are left alone
 //  • every Monday morning → "Do payroll", every Saturday morning → "Do ServiceM8" (Ethan, Accounts, due that day)
 // Runs on a schedule (functions/automations.mjs) and whenever the dashboard loads the to-do list (at most every 15 min).
 import { store, runAs, melbToday, melbDayStart } from './util.mjs';
@@ -25,7 +27,7 @@ import { claudeJSON } from './claude.mjs';
 import { sendWeeklySummaries, sendTo } from './weekly.mjs';
 import { loadJobs, saveJobs, upsertJob, setInstall, findJob, normName, PRE_APPROVAL_SECTION, preApprovalText, findPreApproval, preApprovalDue, syncPreApprovals } from './jobs.mjs';
 import { watchInstallChecks, isHold } from './install-check.mjs';
-import { jobFolderOnSigning, jobFolderDone, jobFolderReport } from './jobfolders.mjs';
+import { jobFolderOnSigning, jobFolderDone, jobFolderReport, tidyLooseQuoteFolders } from './jobfolders.mjs';
 
 const STATE = 'automations';
 const dayPlus = (n) => { const d = new Date(Date.now() + n * 864e5); return d.toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' }); };
@@ -747,6 +749,12 @@ async function automationsAsWill({ force = false } = {}) {
       && (!s.folderLinkAt || Date.now() - Date.parse(s.folderLinkAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 8000)) {
       s.folderLinkAt = new Date().toISOString();
       try { await jobFolderReport(jobs); } catch (e) { console.log('linking job folders failed', e.message); }
+    }
+    // loose dated customer folders in Customer Quotes → Quoted Jobs (hourly; a Drive problem never stops the rest)
+    if (google.connected && (!s.quoteTidyAt || Date.now() - Date.parse(s.quoteTidyAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 8000)) {
+      s.quoteTidyAt = new Date().toISOString();
+      try { const r = await tidyLooseQuoteFolders(); if (r.moved.length) console.log('moved into Quoted Jobs:', r.moved.join(', ')); }
+      catch (e) { console.log('tidying Customer Quotes failed', e.message); }
     }
     let todoItems = null;   // loaded only when a job's folder is waiting on its commissioning to-do
     for (const jb of jobs.list) {
