@@ -4,8 +4,9 @@
 //  • a proposal has sat unsigned for 3+ days → a follow-up to-do (once per project)
 //  • a proposal or signed design includes Solar Victoria (battery rebate or interest-free loan) → a "Lodge Solar Victoria application" to-do (once per project)
 //  • an "Install - name" event appears in the calendar for a signed job → install date, DNSP pre-approval and stock to-dos, and a note to Will
-//  • a site appointment in Will's calendar has finished → a "Send Pylon proposal to …" Quoting to-do (ticked off once it's sent)
-//    (website booking-form events too: "Will & <name> in home …"), and each morning any finished sales visit with no
+//  • every sales visit in Will's calendar (today and the last 7 days, checked hourly by functions/site-proposals.mjs) →
+//    a "Send Pylon proposal to …" to-do in Quoting - Send proposal (ticked off once it's sent; website booking-form
+//    events too: "Will & <name> in home …"), and each morning any finished sales visit with no
 //    proposal to-do or Pylon project is flagged in Will's brief
 //  • an install date check (customer asked by email/text if a date suits) → reads their reply: confirmed records the date,
 //    a decline or other day is flagged to Ethan, no reply in 2 days → a follow-up to-do for Ethan (see install-check.mjs)
@@ -16,9 +17,9 @@
 //    Customer Quotes › Completed Jobs (see jobfolders.mjs)
 //  • every Monday morning → "Do payroll", every Saturday morning → "Do ServiceM8" (Ethan, Accounts, due that day)
 // Runs on a schedule (functions/automations.mjs) and whenever the dashboard loads the to-do list (at most every 15 min).
-import { store, runAs, melbToday } from './util.mjs';
+import { store, runAs, melbToday, melbDayStart } from './util.mjs';
 import { addTodo, loadTodos, updateTodo } from './todos.mjs';
-import { pylon, pylonReady, pylonProject, pylonDesign, DESIGN_FIELDS, toolByName, invitee } from './tools.mjs';
+import { pylon, pylonReady, pylonProject, pylonDesign, DESIGN_FIELDS, toolByName, invitee, eventOut } from './tools.mjs';
 import { googleStatus, g, CAL, GMAIL } from './google.mjs';
 import { claudeJSON } from './claude.mjs';
 import { sendWeeklySummaries, sendTo } from './weekly.mjs';
@@ -172,13 +173,11 @@ async function installNotice(notes) {
   await sendTo(gs.email, { subject, html, text });
 }
 
-// ---- Site appointments → "Send Pylon proposal" to-do ----
-// Once a site appointment in Will's calendar has finished, add one Quoting to-do for Will, due the day of the visit:
-// "Send Pylon proposal to <name> (<address>)". A site appointment is a timed event whose title or description says
-// site visit / appointment / assessment / consult / quote (GoHighLevel bookings included), or one titled with just a
-// customer name and a street address as its location. Installs, inspections, service jobs, phone or video calls and
-// personal events are skipped. No doubles, and none if that customer's Pylon job is already signed or a proposal was
-// made on or after the visit. Open ones are ticked off once the proposal has gone out (see siteProposalSent).
+// ---- Reading site appointments from the calendar ----
+// A site appointment is a timed event whose title or description says site visit / appointment / assessment / consult /
+// quote (GoHighLevel bookings included), or one titled with just a customer name and a street address as its location.
+// Installs, inspections, service jobs and personal events are skipped. Used by the proposal to-dos (see salesVisit below,
+// which also takes phone assessments and anything Eltra's calendar tools mark sales_visit) and the morning check.
 const SITE_WORDS = /\bsite\b|appointment|assessment|consult|\bquote|\bsales\b/i;
 const NOT_SITE = /\binstall|\bcommission|\binspect|\bservice|\bmaintenance|\brepair|\bwarranty|\bphone\b|\bcalls?\b|\bzoom\b|\bteams\b|\bmeet\b|\bwebinar|\bbirthday|\banniversary|\bdentist|\bdoctor|\bphysio|\bgym\b|\bdinner|\blunch|\bbreakfast|\bdrinks\b|\bschool|\bholiday|\bleave\b|\bpersonal\b|\bprivate\b|\bpick ?up\b|\bdrop ?off\b|\bfooty\b|\bwedding|\bhaircut|\bdelivery\b|\bpickup\b|\bdeposit\b|\bvet\b|\bhair|\bnails\b|\bmassage|\boptometrist|\bmechanic|\brego\b|\bcar\b/i;
 const STREET = /\d+[a-z]?\s+[a-z' ]+\b(st|street|rd|road|ave|avenue|ct|court|cres|crescent|dr|drive|pde|parade|pl|place|way|lane|ln|bvd|blvd|boulevard|hwy|highway|cl|close|tce|terrace|gr|grove|cct|circuit|sq|square|rise|walk|track|trk)\b/i;
@@ -221,80 +220,176 @@ function siteAppointment(e) {
   if (!site && !(address && name.split(' ').length >= 2 && name.split(' ').length <= 4)) return null;   // "Sarah Smith" at "12 Smith St, …"
   return { name: name.replace(/\s+/g, ' '), address: String(address).replace(/,?\s*(australia|aus)\s*$/i, '').trim(), email: (who && who.email) || '' };
 }
-// the customer's Pylon project: exact name first, then one clear loose name match, then the street address
+// the customer's Pylon project: exact name first, then one clear whole-word name match ("Bill" matches "Bill Smith",
+// never "Billy"), then a real street address ("Melbourne's west" is never used). Never a guess between two.
+const nameWords = (t) => normName(t).split(' ').filter(Boolean);
+const wordsIn = (a, b) => { const A = nameWords(a), B = ' ' + normName(b) + ' '; return A.some((x) => x.length >= 3) && A.every((x) => B.includes(' ' + x + ' ')); };
 function pylonFor(projects, name, address) {
   const w = normName(name), list = (projects || []).map((raw) => ({ raw, p: pylonProject(raw) })).filter((x) => x.p.customer && x.p.customer.name);
-  const exact = list.find((x) => normName(x.p.customer.name) === w); if (exact) return exact;
-  const street = normName(String(address || '').split(',')[0]);
+  const exact = w && list.find((x) => normName(x.p.customer.name) === w); if (exact) return exact;
+  const street = looksAddress(address) ? normName(String(address).split(',')[0]) : '';
   const byAddr = street.length >= 6 ? list.filter((x) => normName(x.p.address).startsWith(street)) : [];
   if (byAddr.length === 1 && !w.includes(' ')) return byAddr[0];   // first name only (booking form): trust the street first
-  const loose = list.filter((x) => { const n = normName(x.p.customer.name); return n.length >= 3 && w.length >= 3 && (w.includes(n) || n.includes(w)); });
+  const loose = w ? list.filter((x) => { const n = x.p.customer.name; return wordsIn(n, w) || wordsIn(w, n); }) : [];
   if (loose.length === 1) return loose[0];
   return byAddr.length === 1 ? byAddr[0] : null;
 }
-// has the proposal gone out since the visit? Pylon: job signed, or a proposal (primary design) made on or after the visit
-// day. Gmail: Will has sent the customer an email about their proposal or quote since the visit.
-async function siteProposalSent(s, ctx, m) {
-  const hit = pylonFor(ctx.projects, m.customer, m.address);
+
+// ---- Sales visits → "Send Pylon proposal" to-dos (own hourly schedule: functions/site-proposals.mjs) ----
+// Every hour, look at Will's calendar for today and the last 7 days. Every sales visit that has started (an event the
+// calendar tools mark sales_visit, a GoHighLevel booking, a website booking-form "Will & <name> in home …" event, or a
+// customer name at a street address) gets one to-do for Will in "Quoting - Send proposal", due on the visit day:
+// "Send Pylon proposal to <name> (<address>)", with the visit, phone and email in the note. No real street address
+// ("Melbourne's west", a phone assessment) → still added, with a note that the address needs confirming.
+// Never doubled: a proposal to-do for that visit or customer (open or ticked) is kept, and one Will deleted isn't re-added.
+// Ticked off only when the customer's Pylon project is signed/sold or its proposal was made on or after the visit, or Will's
+// sent mail to the customer's email mentions the proposal/quote. A proposal to-do that was ticked off with no matching
+// Pylon project and no sent email is reopened once (if Will ticks it again, it stays ticked). Never creates Pylon projects.
+const SITE_STATE = 'site-proposals', SEND_SECTION = 'Quoting - Send proposal';
+const PERSONAL = /\bbirthday|\banniversary|\bdentist|\bdoctor|\bphysio|\bgym\b|\bdinner|\blunch|\bbreakfast|\bdrinks\b|\bschool|\bholiday|\bleave\b|\bpersonal\b|\bprivate\b|\bpick ?up\b|\bdrop ?off\b|\bfooty\b|\bwedding|\bhaircut|\bdelivery\b|\bpickup\b|\bvet\b|\bhair|\bnails\b|\bmassage|\boptometrist|\bmechanic|\brego\b|\bcar\b/i;
+const TITLE_FILLER = /\b(phone|call|zoom|teams|in[- ]?home|at home|home|will|ethan|details)\b|[&+]/gi;
+const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, PHONE_RE = /(?:\+?61[\s-]?|\b0)[2-478](?:[\s-]?\d){8}\b/;
+const notOurs = (x) => !/eltra|calendar|google\.com|noreply|no-reply|resource\.calendar/i.test(x || '');
+// the customer's phone and email from the event: GoHighLevel "Invitee:" block, then the description, then the guests
+function contactOf(e) {
+  const who = invitee(e.description) || {}, desc = plainText(e.description);
+  const email = who.email || (desc.match(EMAIL_RE) || []).find(notOurs) || ((e.attendees || []).find((a) => !a.self && !a.organizer && a.email && notOurs(a.email)) || {}).email || '';
+  const ph = who.phone || ((desc.match(PHONE_RE) || [])[0]) || '';
+  return { email: String(email).trim(), phone: String(ph).replace(/\s+/g, ' ').trim() };
+}
+// { name, address, email, phone, title } for a sales visit, otherwise null
+function salesVisit(e) {
+  const title = String(e.summary || '').trim();
+  if (!title || e.status === 'cancelled' || !(e.start && e.start.dateTime)) return null;
+  if (e.eventType && e.eventType !== 'default') return null;
+  if ((e.attendees || []).some((a) => a.self && a.responseStatus === 'declined')) return null;
+  const appt = siteAppointment(e);
+  if (!appt && !(eventOut(e).sales_visit && !PERSONAL.test(title))) return null;   // the same sales_visit flag Eltra shows in chat
+  const who = invitee(e.description) || {}, c = contactOf(e), loc = String(e.location || '').trim();
+  let name = appt && appt.name;
+  if (!name) name = cleanName(who.name || '') || ((bookingForm(e) || {}).name) || cleanName(title.replace(TITLE_FILLER, ' '));
+  if (!isName(name || '')) name = '';
+  const address = ((appt && appt.address) || (looksAddress(loc) && loc) || who.address || (!/^https?:/i.test(loc) && loc) || '').replace(/,?\s*(australia|aus)\s*$/i, '').trim();
+  return { name: name.replace(/\s+/g, ' '), address, email: (appt && appt.email) || c.email, phone: (appt && appt.phone) || c.phone, title };
+}
+// Has the proposal gone out? → why (string), '' when it clearly hasn't, null when Eltra couldn't check everything.
+// Pylon: the customer's project is signed or sold, or it's activated and its proposal (primary design) was made on or after
+// the visit day. Gmail: Will has emailed the customer's own address about a proposal or quote since the visit.
+async function proposalProof(st, ctx, m) {
+  let unsure = !ctx.projects;
+  const hit = ctx.projects && pylonFor(ctx.projects, m.customer, m.address);
   if (hit) {
-    if (hit.p.sold) return 'signed in Pylon';
+    if (hit.p.sold) return hit.p.signed ? 'signed in Pylon' : 'marked sold in Pylon';
     const id = hit.p.primary_design_id;
     if (id && (hit.raw.attributes || {}).is_committed) {
-      if (!s.site.designAt[id] && ctx.fetches < 4 && Date.now() < ctx.deadline) {
+      if (!st.designAt[id] && ctx.fetches < 6 && Date.now() < ctx.deadline) {
         ctx.fetches++;
         const d = await pylon('/solar_designs/' + encodeURIComponent(id) + '?fields[solar_designs]=created_at').catch(() => null);
         const at = d && d.data && d.data.attributes && d.data.attributes.created_at;
-        if (at) s.site.designAt[id] = new Date(at).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' });
+        if (at) st.designAt[id] = new Date(at).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' });
       }
-      if (s.site.designAt[id] && s.site.designAt[id] >= m.day) return 'proposal made in Pylon';
+      if (!st.designAt[id]) unsure = true;
+      else if (st.designAt[id] >= m.day) return 'proposal made in Pylon';
     }
   }
-  if (ctx.gmail && ctx.searches < 4 && Date.now() < ctx.deadline) {
-    ctx.searches++;
-    const q = 'in:sent after:' + m.day.replace(/-/g, '/') + ' (proposal OR quote OR pylon) ' + (m.email ? 'to:' + m.email : '"' + m.customer.replace(/"/g, '') + '"');
-    const r = await g(GMAIL + '/messages?maxResults=1&q=' + encodeURIComponent(q)).catch(() => null);
-    if (r && r.messages && r.messages.length) return 'proposal emailed';
+  if (m.email && ctx.gmail) {   // only the customer's own address: a name search also finds emails to suppliers or Ethan
+    if (ctx.searches < 6 && Date.now() < ctx.deadline) {
+      ctx.searches++;
+      const q = 'in:sent after:' + m.day.replace(/-/g, '/') + ' to:' + m.email + ' (proposal OR quote OR pylon)';
+      const r = await g(GMAIL + '/messages?maxResults=1&q=' + encodeURIComponent(q)).catch(() => null);
+      if (!r) unsure = true; else if (r.messages && r.messages.length) return 'proposal emailed';
+    } else unsure = true;
   }
-  return '';
+  return unsure ? null : '';
 }
-async function siteAppointmentTodos(s, ctx, first) {
-  s.site = s.site || { seen: {}, designAt: {} };
-  const seed = !s.site.started; s.site.started = s.site.started || new Date().toISOString();
-  const today = melbToday(0), out = [], ticked = [];
+const daysApart = (a, b) => Math.abs(Date.parse(a + 'T12:00:00Z') - Date.parse(b + 'T12:00:00Z')) / 864e5;
+// a "Send … proposal" to-do (open or ticked) that already covers this visit
+function proposalTodoFor(items, e, appt, day) {
+  const low = normName(appt.name);
+  return items.find((t) => {
+    if (t.meta && t.meta.kind === 'siteproposal' && t.meta.eventId === e.id) return true;
+    if (low.length < 3 || !/\bsend\b.*\bproposal\b/i.test(t.text || '')) return false;
+    const same = normName((t.meta && t.meta.customer) || '') === low || (' ' + normName(t.text) + ' ').includes(' ' + low + ' ');
+    const when = (t.meta && t.meta.day) || t.due || String(t.createdAt || '').slice(0, 10);
+    return same && (!when || daysApart(when, day) <= 7);
+  }) || null;
+}
+async function siteProposalTodos(st, ctx) {
+  const today = melbToday(0), out = [], ticked = [], reopened = [];
   const todos = await loadTodos();
-  // 1. tick off open ones whose proposal has gone out
-  for (const t of todos.items) {
-    if (t.done || !t.meta || t.meta.kind !== 'siteproposal' || !t.meta.day || t.meta.day < melbToday(-30)) continue;
-    const why = await siteProposalSent(s, ctx, t.meta);
-    if (why) { await updateTodo(t.id, { done: true }); t.done = true; ticked.push(t.meta.customer + ' (' + why + ')'); }
-  }
-  // 2. finished site appointments from the last 3 days
-  const q = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', timeMin: new Date(Date.now() - 3 * 864e5).toISOString(), timeMax: new Date().toISOString(), maxResults: '100' });
+  // 1. sales visits from the start of the day 7 days ago up to now (so today's visits are covered as soon as they start)
+  const q = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', timeMin: melbDayStart(-7).toISOString(), timeMax: new Date().toISOString(), maxResults: '250' });
   const ev = await g(CAL + '/events?' + q);
   for (const e of ev.items || []) {
-    if (s.site.seen[e.id] || !e.end || !e.end.dateTime || Date.parse(e.end.dateTime) > Date.now()) continue;
+    const appt = salesVisit(e);
+    if (!appt) continue;
     const day = new Date(e.start.dateTime).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' });
-    const appt = siteAppointment(e);
-    if (!appt) continue;   // not marked seen, so a renamed event is looked at again next time
-    // first run (of Eltra or of this check): remember earlier days' visits without adding to-dos for them
-    if (first || (seed && day < today)) { s.site.seen[e.id] = 'before this check started'; continue; }
-    const low = normName(appt.name);
-    // no doubles: a proposal to-do for this customer that's still open, or added in the last fortnight
-    const dupe = todos.items.find((t) => (t.meta && t.meta.kind === 'siteproposal' && t.meta.eventId === e.id) ||
-      (/proposal/i.test(t.text || '') && normName(t.text).includes(low) && (!t.done || Date.now() - Date.parse(t.createdAt || 0) < 14 * 864e5)));
-    if (dupe) { s.site.seen[e.id] = dupe.id; continue; }
-    const meta = { kind: 'siteproposal', customer: appt.name, address: appt.address, email: appt.email, phone: appt.phone || '', day, eventId: e.id };
-    const sent = await siteProposalSent(s, ctx, meta);
-    if (sent) { s.site.seen[e.id] = 'skipped: ' + sent; continue; }
-    const t = await addTodo({ owner: 'will', section: 'Quoting', text: 'Send Pylon proposal to ' + appt.name + (appt.address ? ' (' + appt.address + ')' : ''), due: day, ref: appt.name + ' · auto', meta });
+    if (st.made[e.id]) continue;   // Eltra already added one for this visit (still there, ticked, or deleted by Will)
+    const dupe = proposalTodoFor(todos.items, e, appt, day);
+    if (dupe) { st.made[e.id] = dupe.id; continue; }
+    const real = looksAddress(appt.address), who = appt.name || '"' + appt.title + '"';
+    const when = new Date(e.start.dateTime).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    const note = [
+      'Sales visit ' + when + ': "' + appt.title + '"',
+      !appt.name && 'Eltra couldn’t read the customer’s name from the booking, so please check who this is.',
+      'Phone: ' + (appt.phone || 'not in the booking'),
+      'Email: ' + (appt.email || 'not in the booking'),
+      real ? 'Address: ' + appt.address : 'Address needs confirming: ' + (appt.address ? 'the booking only says "' + appt.address + '".' : 'the booking has no address.'),
+      'Added automatically from Will’s calendar.'
+    ].filter(Boolean).join('\n');
+    const meta = { kind: 'siteproposal', customer: appt.name || appt.title, address: appt.address, email: appt.email, phone: appt.phone || '', day, eventId: e.id, addressToConfirm: !real };
+    const t = await addTodo({ owner: 'will', section: SEND_SECTION, text: (appt.name ? 'Send Pylon proposal to ' + appt.name : 'Send Pylon proposal for ' + who) + ' (' + (real ? appt.address : 'address to confirm') + ')', due: day, ref: (appt.name || appt.title) + ' · auto', note, meta });
     todos.items.push(t); out.push(t);
-    s.site.seen[e.id] = t.id;
+    st.made[e.id] = t.id;
   }
-  const ids = Object.keys(s.site.seen); ids.slice(0, Math.max(0, ids.length - 300)).forEach((k) => delete s.site.seen[k]);
-  const dz = Object.keys(s.site.designAt); dz.slice(0, Math.max(0, dz.length - 200)).forEach((k) => delete s.site.designAt[k]);
-  if (ticked.length) console.log('site proposal to-dos ticked off:', ticked.join(', '));
-  return out;
+  // 2. tick off open ones whose proposal has gone out; reopen ones ticked with no Pylon project and no sent email (once)
+  const since = Date.parse(st.since);
+  for (const t of todos.items) {
+    if (!t.meta || t.meta.kind !== 'siteproposal' || !t.meta.day || t.meta.day < melbToday(-30) || Date.now() > ctx.deadline) continue;
+    if (!t.done) {
+      const why = await proposalProof(st, ctx, t.meta);
+      if (why) { await updateTodo(t.id, { done: true, append_note: 'Ticked off by Eltra: ' + why + '.' }); t.done = true; st.ticked[t.id] = why; ticked.push(t.meta.customer + ' (' + why + ')'); }
+      continue;
+    }
+    if (st.doneChecked[t.id] || !ctx.projects) continue;
+    // only to-dos Eltra ticked itself, or ones ticked before this check started (the old auto-tick); never Will's own ticks
+    if (!st.ticked[t.id] && !(t.doneAt && Date.parse(t.doneAt) < since)) { st.doneChecked[t.id] = 'ticked by hand'; continue; }
+    if (pylonFor(ctx.projects, t.meta.customer, t.meta.address)) { st.doneChecked[t.id] = 'Pylon project found'; continue; }
+    const why = await proposalProof(st, ctx, t.meta);
+    if (why === null) continue;   // couldn't check everything: try again next time
+    if (why) { st.doneChecked[t.id] = why; continue; }
+    await updateTodo(t.id, { done: false, append_note: 'Reopened by Eltra: it was ticked off, but there’s no Pylon project or sent proposal for ' + t.meta.customer + ' yet.' });
+    t.done = false; st.doneChecked[t.id] = 'reopened'; delete st.ticked[t.id]; reopened.push(t.meta.customer);
+  }
+  for (const k of ['made', 'ticked', 'doneChecked', 'designAt']) { const ids = Object.keys(st[k]); ids.slice(0, Math.max(0, ids.length - 400)).forEach((x) => delete st[k][x]); }
+  if (ticked.length) console.log('proposal to-dos ticked off:', ticked.join(', '));
+  if (reopened.length) console.log('proposal to-dos reopened:', reopened.join(', '));
+  return { added: out.length, ticked: ticked.length, reopened: reopened.length, names: out.map((t) => t.text) };
 }
+// Runs on its own hourly schedule, as Will (his calendar, Gmail and to-dos).
+export const runSiteProposals = () => runAs('will', async () => {
+  const started = Date.now();
+  const google = await googleStatus().catch(() => ({ connected: false }));
+  if (!google.connected) return { skipped: 'Google not connected' };
+  let projects = null;
+  if (pylonReady()) {
+    try {
+      let url = '/solar_projects?sort=created_at.desc&filter[is_archived]=false', list = [];
+      for (let page = 0; url && page < 4; page++) { const d = await pylon(url.replace('https://api.getpylon.com/v1', '')); list = list.concat(d.data || []); url = d.links && d.links.next; }
+      projects = list;
+    } catch (e) { console.log('proposal to-dos: Pylon not loaded', e.message); }   // still adds to-dos; ticking and reopening wait for Pylon
+  }
+  const st = (await store().get(SITE_STATE, { type: 'json' })) || {};
+  st.made = st.made || {}; st.ticked = st.ticked || {}; st.doneChecked = st.doneChecked || {}; st.designAt = st.designAt || {};
+  if (!st.since) {   // first run: carry over the visits the old check already made a to-do for, so a deleted one isn't re-added
+    st.since = new Date().toISOString();
+    const old = ((await store().get(STATE, { type: 'json' })) || {}).site || {};
+    Object.entries(old.seen || {}).forEach(([k, v]) => { if (/^[0-9a-f]{8}$/.test(v)) st.made[k] = v; });
+    Object.assign(st.designAt, old.designAt || {});
+  }
+  try { return await siteProposalTodos(st, { projects, gmail: true, deadline: started + 20000, fetches: 0, searches: 0 }); }
+  finally { await store().setJSON(SITE_STATE, st); }
+});
 
 // ---- Daily check: finished sales visits with no proposal to-do or Pylon project ----
 // Once each morning, look back over the last week of Will's calendar. Any sales visit that has finished with no
@@ -606,13 +701,8 @@ async function automationsAsWill({ force = false } = {}) {
     const ids = Object.keys(s.calSeen); ids.slice(0, Math.max(0, ids.length - 300)).forEach((k) => delete s.calSeen[k]);
   }
 
-  // 1b. Site appointments in Will's calendar that have finished → "Send Pylon proposal" Quoting to-dos (about hourly).
-  //     Skipped on a dashboard load that has already used most of its time; the 30-minute schedule picks it up.
-  if (google.connected && (!s.siteCheckedAt || Date.now() - Date.parse(s.siteCheckedAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 5000)) {
-    s.siteCheckedAt = new Date().toISOString();
-    try { added.push(...(await siteAppointmentTodos(s, { projects: pylonProjects, gmail: true, deadline: started + (force ? 22000 : 8000), fetches: 0, searches: 0 }, first))); }
-    catch (e) { console.log('site appointment to-dos failed', e.message); }
-  }
+  // 1b. "Send Pylon proposal" to-dos for sales visits now run on their own hourly schedule (functions/site-proposals.mjs),
+  //     so a busy run here can't skip them.
 
   // 1b2. Once each morning (from 5am): flag finished sales visits with no proposal to-do or Pylon project for Will's brief.
   if (google.connected && !first && melbWeekdayHour().hour >= 5 && (s.siteMissed || {}).day !== melbToday(0) && Date.now() - started < (force ? 16000 : 5000)) {
