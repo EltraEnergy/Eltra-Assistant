@@ -1,6 +1,7 @@
 // Pylon webhook events (Will asked for this): proposals sent from Pylon's Send button never show in Gmail Sent, so
 // Pylon tells Eltra itself. Every event type is accepted (Will ticks them all in Pylon); only these are used:
-//  • proposals.shared     → the first time it was shared is the proposal's sent date (follow-ups count from it)
+//  • proposals.shared     → the first time it was shared is the proposal's sent date (follow-ups count from it), and
+//                           the customer's open "Send Pylon proposal to …" to-do in Quoting - Send proposal is ticked off
 //  • proposals.viewed     → the first time the customer opened it is kept; every view (once a day) is noted on their
 //                           follow-up or "Send Pylon proposal" to-do ("Viewed by customer 8 Dec, 3:33 pm")
 //  • web_proposals.signed → no more follow-ups for that customer
@@ -101,7 +102,8 @@ async function lookUp(id) {
   try {
     const { pylon, pylonProject } = await import('./tools.mjs');
     const p = pylonProject((await Promise.race([pylon('/solar_projects/' + encodeURIComponent(id)), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 4000))])).data);
-    return { customer: (p.customer && p.customer.name) || '', address: p.address || '', reference: p.reference || '' };
+    const c = p.customer || {};
+    return { customer: c.name || '', address: p.address || '', reference: p.reference || '', email: str(c.email), phone: str(c.phone) };
   } catch { return {}; }
 }
 
@@ -155,6 +157,49 @@ const viewedNote = (id, name, at) => runAs('will', async () => {
   await updateTodo(t.id, { append_note: 'Viewed by customer ' + melbWhen(at, false) + '.' });
   return 'viewed noted on the to-do ' + label;
 });
+// Will asked for this: when a proposal is shared, tick off the customer's open "Send Pylon proposal to …" to-do in
+// Quoting - Send proposal (never another section). Matched by Pylon project id or reference first, then customer name
+// and street address, then email or phone in the to-do's note; only when there's one clear match (several: the one at
+// the project's street address, else left open). → what was done, for the webhook log
+const SEND_SECTION = 'quotingsendproposal';
+const keyOf = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+// "168 cameron" from "168 Cameron Parade, Watsonia North…" (a unit "2/15 Smith St" → "15 smith")
+const streetKey = (a) => { const m = /(\d+[a-z]?)\s+([a-z']{3,})/.exec(String(a || '').split(',')[0].toLowerCase().replace(/[/\\-]/g, ' ')); return m ? m[1] + ' ' + m[2] : ''; };
+const todoAddr = (x) => (x.meta && x.meta.address) || ((/\(([^)]*)\)\s*$/.exec(x.text || '') || [])[1]) || '';
+const digits = (v) => String(v || '').replace(/\D/g, '').replace(/^61/, '0');
+const tickSendTodo = (id, who, at, more) => runAs('will', async () => {
+  // open and ticked ones (a ticked one that matches best means it's already done)
+  const all = (await loadTodos()).items.filter((x) => keyOf(x.section) === SEND_SECTION && /^send pylon proposal to\b/i.test(x.text || ''));
+  const street = streetKey(who.address), name = normName(who.customer);
+  const ref = String(who.reference || '').trim().toLowerCase(), idRe = new RegExp('Pylon project id:\\s*' + id.replace(/[^\w-]/g, '') + '\\b');
+  const byId = (x) => String((x.meta && x.meta.projectId) || '') === id || idRe.test(x.note || '') || (ref.length >= 4 && ((x.note || '') + ' ' + (x.text || '')).toLowerCase().includes(ref));
+  const byName = (x) => name.length >= 3 && (normName((x.meta && x.meta.customer) || customerOf(x)) === name || (' ' + normName(x.text) + ' ').includes(' send pylon proposal to ' + name + ' '));
+  const atStreet = (x) => !!street && streetKey(todoAddr(x)) === street;
+  const elsewhere = (x) => !!street && !!streetKey(todoAddr(x)) && !atStreet(x);   // the to-do is for another property
+  // one clear match: the only one, else the only one at the project's street address, else the only open one there
+  const pick = (list) => {
+    if (list.length <= 1) return list[0];
+    const here = list.filter(atStreet), rest = here.length ? here : list, open = rest.filter((x) => !x.done);
+    return here.length === 1 ? here[0] : open.length === 1 ? open[0] : 'unsure';
+  };
+  const byContact = async () => {
+    const c = await more(), email = str(c.email).toLowerCase(), phone = digits(c.phone).slice(-9);
+    if (!email.includes('@') && phone.length < 9) return () => false;
+    return (x) => {
+      const noted = ((x.note || '') + ' ' + ((x.meta && x.meta.email) || '')).toLowerCase(), nums = digits(((x.meta && x.meta.phone) || '') + ' ' + (x.note || '').replace(/[\s()-]/g, ''));
+      return (email.includes('@') && noted.includes(email)) || (phone.length === 9 && nums.includes(phone));
+    };
+  };
+  let t = pick(all.filter(byId));
+  if (!t) { const n = all.filter((x) => byName(x) && !elsewhere(x)); t = pick(n.length ? n : all.filter(atStreet)); }
+  if (!t) { const test = await byContact(); t = pick(all.filter((x) => test(x) && !elsewhere(x))); }
+  if (t === 'unsure') return 'Send proposal to-do left open: more than one could be this customer’s, so none was ticked';
+  if (!t) return 'no open Send proposal to-do found for this customer';
+  if (t.done) return 'Send proposal to-do already ticked ("' + short(t.text) + '")';
+  await updateTodo(t.id, { done: true, append_note: 'Ticked automatically: proposal shared from Pylon on ' + melbWhen(at) + '.' });
+  return 'ticked the to-do "' + short(t.text) + '"';
+});
+const short = (v) => { const t = String(v || ''); return t.length > 100 ? t.slice(0, 99) + '…' : t; };
 const melbDay = (iso) => new Date(iso).toLocaleDateString('en-AU', { timeZone: 'Australia/Melbourne', weekday: 'short', day: 'numeric', month: 'short' });
 
 // Handle one webhook payload. Never throws: whatever happens, Pylon gets a 200.
@@ -176,10 +221,17 @@ export async function handlePylonEvent(b, headers) {
     const field = USED[type];
     if (!field) { console.log('pylon webhook: ignored event', type || '(no type)', 'project', id || '(none)'); return out(false, 'not used: Eltra doesn’t act on ' + (type || 'this') + ' events'); }
     if (!id) { console.log('pylon webhook:', type, 'had no project id'); return out(false, 'ignored: no Pylon project id in the event'); }
-    if (!who.customer || !who.address) Object.assign(who, Object.fromEntries(Object.entries(await lookUp(id)).filter(([, v]) => v)));
+    // the project from Pylon (at most once per event): name, address, reference, email and phone
+    let looked = null;
+    const more = async () => (looked = looked || await lookUp(id));
+    if (!who.customer || !who.address) Object.assign(who, Object.fromEntries(Object.entries(await more()).filter(([k, v]) => v && k !== 'email' && k !== 'phone')));
     const at = whenOf(b), first = await remember(id, field, at);
     console.log('pylon webhook:', type, 'project', id, at, first ? '(first)' : '(already known)');
-    if (field === 'sharedAt') return out(field, first ? 'proposal sent date recorded (' + melbWhen(at) + '): follow-up clock started' : 'proposal shared again: sent date already recorded, follow-up clock unchanged');
+    if (field === 'sharedAt') {
+      const sent = first ? 'proposal sent date recorded (' + melbWhen(at) + '): follow-up clock started' : 'proposal shared again: sent date already recorded, follow-up clock unchanged';
+      const todo = await tickSendTodo(id, who, at, more).catch((e) => 'Send proposal to-do not checked (' + e.message + ')');
+      return out(field, sent + '; ' + todo);
+    }
     if (field === 'viewedAt') return out(field, await viewedNote(id, who.customer, at));
     const noted = first && await noteFollowUp(id, 'Signed the proposal in Pylon on ' + melbDay(at) + ': no more follow-ups needed.');
     return out(field, first ? 'signed noted: no more follow-ups' + (noted ? ' (note added to the follow-up to-do)' : '') : 'signed again: already noted');
