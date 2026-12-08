@@ -1157,7 +1157,8 @@
         var who = [e.customer, e.address].filter(Boolean).join(', ') || (e.projectId ? 'Project ' + e.projectId : '');
         return '<li><button type="button" class="row" data-say="' + esc('What did Eltra do with the Pylon webhook event ' + e.type + ' at ' + e.when + (e.projectId ? ' (project ' + e.projectId + ')' : '') + '? Check pylon_webhook_log.') + '">' +
           '<div class="r1"><span class="who"><span class="whk ' + (e.secretOk ? 'ok' : 'no') + '" role="img" aria-label="' + (e.secretOk ? 'Passed' : 'Rejected') + '">' + (e.secretOk ? '✓' : '✕') + '</span>' + esc(e.type) + ' · ' + esc(e.status) + '</span><span class="dt">' + esc(e.when) + '</span></div>' +
-          (who ? '<div class="s">' + esc(who) + '</div>' : '') + '<div class="sn">' + esc(e.did) + '</div></button></li>';
+          (who ? '<div class="s">' + esc(who) + '</div>' : '') + '<div class="sn">' + esc(e.did) + '</div>' +
+          (e.shape ? '<div class="sn">Body keys: ' + esc((e.shape.bodyKeys || []).join(', ') || '(none)') + (e.shape.dataKeys ? ' · data: ' + esc(e.shape.dataKeys.join(', ')) : '') + (e.shape.payloadKeys ? ' · payload: ' + esc(e.shape.payloadKeys.join(', ')) : '') + '<br>Headers: ' + esc((e.shape.headerNames || []).join(', ')) + '<br>Sample: ' + esc(e.shape.sample || '(empty)') + '</div>' : '') + '</button></li>';
       }).join('') + '</ul>';
     }).catch(function (e) { $('whk').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; });
   }

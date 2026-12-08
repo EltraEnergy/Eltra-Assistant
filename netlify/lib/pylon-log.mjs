@@ -14,13 +14,29 @@ export const melbWhen = (iso, weekday = true) => {
     d.toLocaleTimeString('en-AU', { timeZone: 'Australia/Melbourne', hour: 'numeric', minute: '2-digit', hour12: true });
 };
 
-// one log line: { at, when, type, projectId, customer, address, secretOk, status, did }
+// What a request looked like, for when no known event type was found, so Pylon's real format can be seen:
+// the body's top-level key names (and those under data / payload), the header names and the first 400 characters of
+// the body. Never a header's value, and the secret is blanked out of the sample if it's in there.
+export function shapeOf(raw, body, headers, secret) {
+  const keys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).slice(0, 40).map((k) => s(k, 40)) : undefined);
+  const first = Array.isArray(body) ? body[0] : body;
+  let sample = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (secret && String(secret).length >= 16) sample = sample.split(String(secret)).join('[secret]');
+  return {
+    bodyKeys: keys(first) || [Array.isArray(body) ? 'array of ' + body.length : typeof body],
+    dataKeys: first && keys(first.data), payloadKeys: first && keys(first.payload),
+    headerNames: headers && typeof headers.keys === 'function' ? [...headers.keys()].slice(0, 40).map((h) => s(h, 60)) : [],
+    sample: sample.length > 400 ? sample.slice(0, 400) + '…' : sample
+  };
+}
+
+// one log line: { at, when, type, projectId, customer, address, secretOk, status, did, shape? }
 export function logEntry(e) {
   const at = e.at || new Date().toISOString();
   return {
     id: randomBytes(6).toString('hex'), at, when: melbWhen(at),
     type: s(e.type, 80) || '(no event type)', projectId: s(e.projectId, 80), customer: s(e.customer, 80), address: s(e.address, 160),
-    secretOk: !!e.secretOk, status: +e.status || 0, did: s(e.did, 300)
+    secretOk: !!e.secretOk, status: +e.status || 0, did: s(e.did, 300), ...(e.shape ? { shape: e.shape } : {})
   };
 }
 
