@@ -188,6 +188,9 @@
   .list .unread .who::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); margin-right: 8px; vertical-align: 1px; }
   .copy { font-size: 13px; font-weight: 600; color: var(--blue); background: transparent; border: 1px solid var(--blue-line); border-radius: 999px; padding: 2px 10px; cursor: pointer; margin-left: 4px; }
   .note { font-size: 14.5px; color: var(--muted); padding: 16px 0 4px; margin: 0; }
+  /* Pylon webhook log: green tick passed the secret check, red cross turned away */
+  .whk { display: inline-block; width: 18px; font-weight: 800; margin-right: 4px; }
+  .whk.ok { color: var(--green); } .whk.no { color: var(--red); }
   .note.err { color: var(--red); }
   .skel { height: 12px; margin: 18px 0; border-radius: 6px; background: var(--paper); }
   .skel:nth-child(2n) { width: 65%; }
@@ -654,6 +657,11 @@
       <div class="hb" id="jobs"></div>
     </section>
   </div>
+
+  <section class="hud" id="whkBox" aria-labelledby="whkH" hidden>
+    <div class="hh"><h2 id="whkH">Pylon webhook log</h2><small>Latest 20</small></div>
+    <div class="hb" id="whk"></div>
+  </section>
 </main>
 <div class="dock" aria-label="Eltra">
   <button type="button" class="orb" id="orb" data-state="idle" aria-label="Talk">

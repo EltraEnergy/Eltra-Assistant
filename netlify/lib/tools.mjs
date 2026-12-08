@@ -14,6 +14,8 @@ import { rankHooks, beatSheet, swipeFile, captionLint } from './instagram-tools.
 import { igSetUp, publishPost, finishPost, recentPosts, listComments, replyComment, hideComment, researchAccounts } from './instagram-api.mjs';
 import { store as blobStore } from './util.mjs';
 import { tz, clip, melbToDate, melbToday } from './util.mjs';
+import { pylonLogSearch, melbWhen } from './pylon-log.mjs';
+import { loadPylonEvents } from './pylon-events.mjs';
 
 // ---------------- helpers ----------------
 const b64urlDecode = (s) => Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64');
@@ -898,6 +900,23 @@ tool({
     const q = new URLSearchParams({ search: i.address, country: 'AU' });
     if (i.customer_name) q.set('customer_name', i.customer_name); if (i.email) q.set('customer_email', i.email); if (i.phone) q.set('customer_phone', i.phone);
     return { link: 'https://app.getpylon.com/map/address?' + q.toString() };
+  }
+});
+tool({
+  // read-only, and works without PYLON_API_TOKEN (the webhook only needs PYLON_WEBHOOK_SECRET), so no group
+  name: 'pylon_webhook_log',
+  description: 'What Pylon\'s webhook has sent Eltra, newest first: each request\'s time (Melbourne), event type (e.g. proposals.shared, proposals.viewed, web_proposals.signed, events.test_sent), Pylon project id, customer name and address when known, whether the secret check passed (rejected ones usually mean the URL in Pylon is wrong), the HTTP status and what Eltra did with it. Use it for questions like "did the webhook get Claus\'s proposal?" or "is the Pylon webhook working?". Filters (all optional): customer (name, address or project id words), project_id, event_type (e.g. "viewed"), hours (last N hours), limit (default 30). recorded_dates shows the first shared/viewed/signed times Eltra has on file for the matching projects (these can predate the log, which keeps the last 200 requests). Answer from this data only.',
+  input_schema: { type: 'object', properties: { customer: { type: 'string' }, project_id: { type: 'string' }, event_type: { type: 'string' }, hours: { type: 'number' }, limit: { type: 'integer' } } },
+  async run(i) {
+    const r = await pylonLogSearch(i || {});
+    const ev = await loadPylonEvents().catch(() => ({ projects: {}, test: null }));
+    const ids = [...new Set([i && i.project_id, ...r.entries.map((e) => e.projectId)].filter(Boolean).map(String))].slice(0, 10);
+    const when = (v) => (v ? melbWhen(v) : undefined);
+    const recorded = ids.filter((id) => ev.projects[id]).map((id) => ({ project_id: id, shared: when(ev.projects[id].sharedAt), first_viewed: when(ev.projects[id].viewedAt), signed: when(ev.projects[id].signedAt) }));
+    return {
+      ...r, recorded_dates: recorded.length ? recorded : undefined, last_test_event: ev.test ? melbWhen(ev.test.at) : null,
+      note: r.in_log ? (r.matched ? undefined : 'No logged requests match. The log only goes back to ' + r.oldest + '.') : 'Nothing logged yet: the webhook log starts from this update, so earlier events aren’t in it (recorded_dates may still have them).'
+    };
   }
 });
 
