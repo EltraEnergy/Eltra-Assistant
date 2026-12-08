@@ -6,8 +6,8 @@
 // Every request, turned away or not, goes in the webhook log (lib/pylon-log.mjs; never the secret itself).
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { json } from '../lib/util.mjs';
-import { handlePylonEvent, loadPylonEvents, typeOf, projectOf } from '../lib/pylon-events.mjs';
-import { logEntry, addPylonLog } from '../lib/pylon-log.mjs';
+import { handlePylonEvent, loadPylonEvents, typeOf, projectOf, KNOWN_TYPES } from '../lib/pylon-events.mjs';
+import { logEntry, addPylonLog, shapeOf } from '../lib/pylon-log.mjs';
 
 const MAX = 256 * 1024;
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
@@ -21,19 +21,23 @@ function secretProblem(req) {
   return given.some((g) => same(g, real)) ? '' : 'wrong secret (check the URL in Pylon)';
 }
 async function readBody(req) {
+  let raw = '';
   try {
-    const raw = await req.text();
-    if (raw.length > MAX) return { body: {}, bad: 'body too big' };
-    return { body: JSON.parse(raw || '{}') };
-  } catch { return { body: {}, bad: 'body wasn’t JSON' }; }
+    raw = await req.text();
+    if (raw.length > MAX) return { body: {}, raw: raw.slice(0, 1000), bad: 'body too big' };
+    return { body: JSON.parse(raw || '{}'), raw };
+  } catch { return { body: {}, raw, bad: 'body wasn’t JSON' }; }
 }
+// no event type Eltra knows: keep the request's shape in the log (key and header names, a short sample; never the secret)
+const shapeIf = (type, raw, body, req) => (KNOWN_TYPES.includes(type) ? undefined : shapeOf(raw, body, req.headers, process.env.PYLON_WEBHOOK_SECRET));
 
 export default async (req) => {
   const at = new Date().toISOString(), why = secretProblem(req);
   if (why) {
     // turned away: logged with the event type and project id only (so a wrong URL in Pylon shows up)
-    const first = req.method === 'POST' ? [].concat((await readBody(req)).body)[0] || {} : {};
-    await addPylonLog([logEntry({ at, type: req.method === 'POST' ? typeOf(first) : '(' + req.method + ' visit)', projectId: req.method === 'POST' ? projectOf(first) : '', secretOk: false, status: 401, did: 'rejected: ' + why })]);
+    const r = req.method === 'POST' ? await readBody(req) : { body: {} }, first = [].concat(r.body)[0] || {};
+    const type = req.method === 'POST' ? typeOf(first, req.headers) : '(' + req.method + ' visit)';
+    await addPylonLog([logEntry({ at, type, projectId: req.method === 'POST' ? projectOf(first) : '', secretOk: false, status: 401, did: 'rejected: ' + why, shape: req.method === 'POST' ? shapeIf(type, r.raw, r.body, req) : undefined })]);
     return json(401, { error: 'Not allowed' });
   }
   // with the secret, a plain visit shows whether Pylon's test event has arrived
@@ -42,16 +46,16 @@ export default async (req) => {
     await addPylonLog([logEntry({ at, type: '(' + req.method + ' visit)', secretOk: true, status: 200, did: 'status check: ' + (ev.test ? 'test event received ' + ev.test.at : 'no test event yet') })]);
     return json(200, { ok: true, test_received: ev.test ? ev.test.at : null });
   }
-  const { body, bad } = await readBody(req);
+  const { body, raw, bad } = await readBody(req);
   if (bad) {
     console.log('pylon webhook:', bad);
-    await addPylonLog([logEntry({ at, secretOk: true, status: 200, did: 'error: ' + bad })]);
+    await addPylonLog([logEntry({ at, type: typeOf({}, req.headers), secretOk: true, status: 200, did: 'error: ' + bad, shape: shapeOf(raw, body, req.headers, process.env.PYLON_WEBHOOK_SECRET) })]);
     return json(200, { ok: true });
   }
   const log = [];
   for (const one of (Array.isArray(body) ? body : [body]).slice(0, 20)) {
-    const r = await handlePylonEvent(one);   // never throws
-    log.push(logEntry({ at, type: r.type, projectId: r.projectId, customer: r.customer, address: r.address, secretOk: true, status: 200, did: r.did }));
+    const r = await handlePylonEvent(one, req.headers);   // never throws
+    log.push(logEntry({ at, type: r.type, projectId: r.projectId, customer: r.customer, address: r.address, secretOk: true, status: 200, did: r.did, shape: shapeIf(r.type, Array.isArray(body) ? JSON.stringify(one) : raw, one, req) }));
   }
   await addPylonLog(log);
   return json(200, { ok: true });

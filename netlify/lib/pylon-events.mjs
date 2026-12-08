@@ -24,22 +24,37 @@ export async function loadPylonEvents() {
 // what Pylon knows about one project: { sharedAt, viewedAt, signedAt } (any may be missing)
 export const pylonEventsFor = (ev, id) => (ev && ev.projects && ev.projects[id]) || {};
 
-// the event name, wherever this payload keeps it
-export function typeOf(b) {
-  for (const v of [b.event_type, b.event, b.type, b.topic, b.name, b.data && b.data.event_type, b.data && b.data.event]) {
-    if (typeof v === 'string' && /^[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(v.trim())) return v.trim().toLowerCase();
-    if (v && typeof v === 'object' && typeof v.type === 'string') return v.type.trim().toLowerCase();
+// the event name, wherever this payload keeps it: type / event / event_type / eventType / name / topic / action at the
+// top, under data or under payload, or an x-pylon-event / x-pylon-event-type / x-event-type header. An event-style
+// name (proposals.shared) wins; else the first non-empty one. Lower case, so "Proposals.Shared" matches too.
+const TYPE_KEYS = ['type', 'event', 'event_type', 'eventType', 'name', 'topic', 'action'];
+const TYPE_HEADERS = ['x-pylon-event', 'x-pylon-event-type', 'x-event-type', 'x-event', 'x-webhook-event', 'x-pylon-topic'];
+const tidyType = (v) => v.trim().toLowerCase().replace(/[:/]/g, '.')
+  .replace(/^proposal\./, 'proposals.').replace(/^web_proposal\./, 'web_proposals.').replace(/^event\./, 'events.');
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+export const KNOWN_TYPES = ['proposals.shared', 'proposals.viewed', 'web_proposals.signed', 'events.test_sent'];
+export function typeOf(b, headers) {
+  b = isObj(b) ? b : {};
+  const found = [];
+  for (const o of [b, b.data, b.payload].filter(isObj)) {
+    for (const k of TYPE_KEYS) {
+      const v = o[k];
+      if (typeof v === 'string') found.push(v);
+      else if (isObj(v)) for (const x of [v.type, v.name]) if (typeof x === 'string') found.push(x);
+    }
   }
-  return '';
+  for (const h of TYPE_HEADERS) { const v = headers && typeof headers.get === 'function' ? headers.get(h) : ''; if (v) found.push(v); }
+  const all = found.map(tidyType).filter((v) => v && v.length <= 80);
+  return all.find((v) => /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(v)) || all.find((v) => !/\s/.test(v)) || '';
 }
-// the Pylon project id: a project_id / project / solar_project field (or relationship), or a solar_projects resource
+// the Pylon project id: a project_id / projectId / project / solar_project field (or relationship), or a solar_projects resource
 export function projectOf(b) {
   let found = '';
   (function walk(o, depth) {
     if (found || !o || typeof o !== 'object' || depth > 6) return;
     if (o.type === 'solar_projects' && okId(o.id)) { found = okId(o.id); return; }
     for (const [k, v] of Object.entries(o)) {
-      if (/^(solar_)?project(_id)?$/i.test(k)) {
+      if (/^(solar_?)?project(_?id)?$/i.test(k)) {
         const id = okId(v) || (v && (okId(v.id) || (v.data && okId(v.data.id))));
         if (id) { found = id; return; }
       }
@@ -48,19 +63,25 @@ export function projectOf(b) {
   })(b, 0);
   return found;
 }
-// the customer's name and site address, if the payload has them (customer_details / site_address, as in Pylon's API)
-function detailsOf(b) {
-  let name = '', address = '';
+// the customer's name and site address, if the payload has them (customer / customer_details / customer_name,
+// site_address, else a plain address; as text or as line1, city, state… parts)
+const str = (v) => (typeof v === 'string' ? v.trim() : '');
+const nameIn = (v) => str(v) || (isObj(v) ? str(v.name) || str(v.full_name) || str(v.fullName) || [str(v.first_name || v.firstName), str(v.last_name || v.lastName)].filter(Boolean).join(' ') : '');
+const addrIn = (v) => str(v) || (isObj(v) ? str(v.full) || str(v.formatted) ||
+  [v.line1, v.line2, v.address_line_1, v.address_line_2, v.street, v.city, v.suburb, v.state, v.zip, v.postcode].filter((x) => typeof x === 'string' && x.trim()).join(', ') : '');
+export function detailsOf(b) {
+  let name = '', site = '', plain = '';
   (function walk(o, depth) {
-    if (!o || typeof o !== 'object' || depth > 6 || (name && address)) return;
+    if (!o || typeof o !== 'object' || depth > 6 || (name && site)) return;
     for (const [k, v] of Object.entries(o)) {
-      if (!name && /^customer(_details)?$/i.test(k) && v && typeof v.name === 'string') name = v.name;
-      if (!name && /^customer_name$/i.test(k) && typeof v === 'string') name = v;
-      if (!address && /^site_address$/i.test(k) && v && typeof v === 'object') address = [v.line1, v.line2, v.city, v.state, v.zip].filter((x) => typeof x === 'string' && x).join(', ');
+      if (!name && /^customer(_?details)?$/i.test(k) && isObj(v)) name = nameIn(v);
+      if (!name && /^customer_?name$/i.test(k)) name = str(v);
+      if (!site && /^site_?address$/i.test(k)) site = addrIn(v);
+      if (!plain && /^address$/i.test(k)) { const a = addrIn(v); if (!a.includes('@')) plain = a; }
     }
     for (const v of Object.values(o)) walk(v, depth + 1);
   })(b, 0);
-  return { customer: name.trim().slice(0, 80), address: address.trim().slice(0, 160) };
+  return { customer: name.slice(0, 80), address: (site || plain).slice(0, 160) };
 }
 // not in the payload: ask Pylon (quickly; nothing is lost if it doesn't answer)
 async function lookUp(id) {
@@ -126,9 +147,10 @@ const melbDay = (iso) => new Date(iso).toLocaleDateString('en-AU', { timeZone: '
 
 // Handle one webhook payload. Never throws: whatever happens, Pylon gets a 200.
 // → { ok, used, did, type, projectId, customer, address } (did is what Eltra did, for the webhook log)
-export async function handlePylonEvent(b) {
+// headers: the request's headers (the event type may be in one)
+export async function handlePylonEvent(b, headers) {
   b = b && typeof b === 'object' ? b : {};
-  const type = typeOf(b), id = projectOf(b), who = detailsOf(b);
+  const type = typeOf(b, headers), id = projectOf(b), who = detailsOf(b);
   const out = (used, did) => ({ ok: true, used, did, type, projectId: id, ...who });
   try {
     if (type === 'events.test_sent') {
