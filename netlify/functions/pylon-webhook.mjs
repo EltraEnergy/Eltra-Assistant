@@ -55,7 +55,7 @@ export default async (req) => {
   const log = [];
   for (const one of (Array.isArray(body) ? body : [body]).slice(0, 20)) {
     const r = await handlePylonEvent(one, req.headers);   // never throws
-    log.push(logEntry({ at, type: r.type, projectId: r.projectId, customer: r.customer, address: r.address, secretOk: true, status: 200, did: r.did, shape: shapeIf(r.type, Array.isArray(body) ? JSON.stringify(one) : raw, one, req) }));
+    log.push(logEntry({ at, type: r.type, projectId: r.projectId, reference: r.reference, customer: r.customer, address: r.address, secretOk: true, status: 200, did: r.did, shape: shapeIf(r.type, Array.isArray(body) ? JSON.stringify(one) : raw, one, req) }));
   }
   await addPylonLog(log);
   return json(200, { ok: true });

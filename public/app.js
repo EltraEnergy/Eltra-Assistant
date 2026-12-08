@@ -1154,7 +1154,7 @@
       var list = d.entries || [];
       panelCount('whkH', list.length);
       $('whk').innerHTML = !list.length ? '<p class="note">Nothing received from Pylon yet. Events show here as they arrive.</p>' : '<ul class="list">' + list.map(function (e) {
-        var who = [e.customer, e.address].filter(Boolean).join(', ') || (e.projectId ? 'Project ' + e.projectId : '');
+        var who = [e.customer, e.address].filter(Boolean).join(', ') || (e.reference || e.projectId ? 'Project ' + (e.reference || e.projectId) : '');
         return '<li><button type="button" class="row" data-say="' + esc('What did Eltra do with the Pylon webhook event ' + e.type + ' at ' + e.when + (e.projectId ? ' (project ' + e.projectId + ')' : '') + '? Check pylon_webhook_log.') + '">' +
           '<div class="r1"><span class="who"><span class="whk ' + (e.secretOk ? 'ok' : 'no') + '" role="img" aria-label="' + (e.secretOk ? 'Passed' : 'Rejected') + '">' + (e.secretOk ? '✓' : '✕') + '</span>' + esc(e.type) + ' · ' + esc(e.status) + '</span><span class="dt">' + esc(e.when) + '</span></div>' +
           (who ? '<div class="s">' + esc(who) + '</div>' : '') + '<div class="sn">' + esc(e.did) + '</div>' +
