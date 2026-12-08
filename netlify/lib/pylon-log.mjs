@@ -30,12 +30,12 @@ export function shapeOf(raw, body, headers, secret) {
   };
 }
 
-// one log line: { at, when, type, projectId, customer, address, secretOk, status, did, shape? }
+// one log line: { at, when, type, projectId, reference, customer, address, secretOk, status, did, shape? }
 export function logEntry(e) {
   const at = e.at || new Date().toISOString();
   return {
     id: randomBytes(6).toString('hex'), at, when: melbWhen(at),
-    type: s(e.type, 80) || '(no event type)', projectId: s(e.projectId, 80), customer: s(e.customer, 80), address: s(e.address, 160),
+    type: s(e.type, 80) || '(no event type)', projectId: s(e.projectId, 80), reference: s(e.reference, 80), customer: s(e.customer, 80), address: s(e.address, 160),
     secretOk: !!e.secretOk, status: +e.status || 0, did: s(e.did, 300), ...(e.shape ? { shape: e.shape } : {})
   };
 }
@@ -58,13 +58,13 @@ export async function addPylonLog(entries) {
   } catch (e) { console.log('pylon webhook log: couldn’t save', e.message); }
 }
 
-// newest first, with optional filters: customer (name, address or project id), project_id, event_type, hours, limit
+// newest first, with optional filters: customer (name, address, project id or reference), project_id, event_type, hours, limit
 export async function pylonLogSearch({ customer, project_id, event_type, hours, limit } = {}) {
   const words = s(customer, 80).toLowerCase().split(/\s+/).filter(Boolean), type = s(event_type, 80).toLowerCase();
   const since = +hours > 0 ? Date.now() - Math.min(+hours, 24 * 400) * 3600e3 : 0;
   const all = await loadPylonLog();
   // a customer's name only comes with some events: their other events with the same project id count too
-  const named = (e) => { const hay = [e.customer, e.address, e.projectId].join(' ').toLowerCase(); return words.every((w) => hay.includes(w)); };
+  const named = (e) => { const hay = [e.customer, e.address, e.projectId, e.reference].join(' ').toLowerCase(); return words.every((w) => hay.includes(w)); };
   const ids = new Set(words.length ? all.filter((e) => e.projectId && named(e)).map((e) => e.projectId) : []);
   const list = all.filter((e) => {
     if (since && Date.parse(e.at) < since) return false;

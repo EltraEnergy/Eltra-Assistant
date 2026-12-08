@@ -24,7 +24,11 @@ export async function loadPylonEvents() {
 // what Pylon knows about one project: { sharedAt, viewedAt, signedAt } (any may be missing)
 export const pylonEventsFor = (ev, id) => (ev && ev.projects && ev.projects[id]) || {};
 
-// the event name, wherever this payload keeps it: type / event / event_type / eventType / name / topic / action at the
+// Pylon's real payload is JSON:API shaped: { data: { type: 'events', id, attributes: { name: 'proposals.viewed',
+// created_at, description, project_reference_number, project_in_app_url, … }, relationships, links } }
+const attrsOf = (b) => (isObj(b.data) && isObj(b.data.attributes) ? b.data.attributes : isObj(b.attributes) ? b.attributes : {});
+
+// the event name: data.attributes.name first (Pylon's real format). Else wherever this payload keeps it: type / event / event_type / eventType / name / topic / action at the
 // top, under data or under payload, or an x-pylon-event / x-pylon-event-type / x-event-type header. An event-style
 // name (proposals.shared) wins; else the first non-empty one. Lower case, so "Proposals.Shared" matches too.
 const TYPE_KEYS = ['type', 'event', 'event_type', 'eventType', 'name', 'topic', 'action'];
@@ -35,6 +39,8 @@ const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 export const KNOWN_TYPES = ['proposals.shared', 'proposals.viewed', 'web_proposals.signed', 'events.test_sent'];
 export function typeOf(b, headers) {
   b = isObj(b) ? b : {};
+  const named = typeof attrsOf(b).name === 'string' ? tidyType(attrsOf(b).name) : '';
+  if (named && named.length <= 80 && !/\s/.test(named)) return named;
   const found = [];
   for (const o of [b, b.data, b.payload].filter(isObj)) {
     for (const k of TYPE_KEYS) {
@@ -44,11 +50,14 @@ export function typeOf(b, headers) {
     }
   }
   for (const h of TYPE_HEADERS) { const v = headers && typeof headers.get === 'function' ? headers.get(h) : ''; if (v) found.push(v); }
-  const all = found.map(tidyType).filter((v) => v && v.length <= 80);
+  // "events" is only the JSON:API resource type (data.type), never the event's name
+  const all = found.map(tidyType).filter((v) => v && v !== 'events' && v.length <= 80);
   return all.find((v) => /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(v)) || all.find((v) => !/\s/.test(v)) || '';
 }
-// the Pylon project id: a project_id / projectId / project / solar_project field (or relationship), or a solar_projects resource
+// the Pylon project id: the end of attributes.project_in_app_url (…/library/<projectId>) first, else a project_id / projectId / project / solar_project field (or relationship), or a solar_projects resource
 export function projectOf(b) {
+  const m = /\/library\/([\w-]{1,80})\/?(?:[?#]|$)/.exec(isObj(b) && typeof attrsOf(b).project_in_app_url === 'string' ? attrsOf(b).project_in_app_url : '');
+  if (m) return m[1];
   let found = '';
   (function walk(o, depth) {
     if (found || !o || typeof o !== 'object' || depth > 6) return;
@@ -81,7 +90,10 @@ export function detailsOf(b) {
     }
     for (const v of Object.values(o)) walk(v, depth + 1);
   })(b, 0);
-  return { customer: name.slice(0, 80), address: (site || plain).slice(0, 160) };
+  // no address field: Pylon's description has it ("Proposal viewed for 168 Cameron Parade, Watsonia North, Victoria 3087")
+  const desc = /\bfor\s+(.+)$/i.exec(str(isObj(b) ? attrsOf(b).description : ''));
+  const said = desc && /\d/.test(desc[1]) && !desc[1].includes('@') ? desc[1].trim() : '';
+  return { customer: name.slice(0, 80), address: (site || plain || said).slice(0, 160) };
 }
 // not in the payload: ask Pylon (quickly; nothing is lost if it doesn't answer)
 async function lookUp(id) {
@@ -89,14 +101,14 @@ async function lookUp(id) {
   try {
     const { pylon, pylonProject } = await import('./tools.mjs');
     const p = pylonProject((await Promise.race([pylon('/solar_projects/' + encodeURIComponent(id)), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 4000))])).data);
-    return { customer: (p.customer && p.customer.name) || '', address: p.address || '' };
+    return { customer: (p.customer && p.customer.name) || '', address: p.address || '', reference: p.reference || '' };
   } catch { return {}; }
 }
 
 // when it happened (else now)
 function whenOf(b) {
   const a = (b.data && b.data.attributes) || {};
-  for (const v of [b.occurred_at, b.created_at, b.timestamp, b.sent_at, b.data && b.data.occurred_at, b.data && b.data.created_at, a.occurred_at, a.shared_at, a.viewed_at, a.signed_at]) {
+  for (const v of [b.occurred_at, b.created_at, b.timestamp, b.sent_at, b.data && b.data.occurred_at, b.data && b.data.created_at, a.occurred_at, a.created_at, a.shared_at, a.viewed_at, a.signed_at]) {
     const t = typeof v === 'number' ? (v < 1e12 ? v * 1000 : v) : Date.parse(v || '');
     if (isFinite(t) && t > Date.parse('2020-01-01') && t < Date.now() + 5 * 60000) return new Date(Math.min(t, Date.now())).toISOString();
   }
@@ -146,11 +158,12 @@ const viewedNote = (id, name, at) => runAs('will', async () => {
 const melbDay = (iso) => new Date(iso).toLocaleDateString('en-AU', { timeZone: 'Australia/Melbourne', weekday: 'short', day: 'numeric', month: 'short' });
 
 // Handle one webhook payload. Never throws: whatever happens, Pylon gets a 200.
-// → { ok, used, did, type, projectId, customer, address } (did is what Eltra did, for the webhook log)
+// → { ok, used, did, type, projectId, reference, customer, address } (did is what Eltra did, for the webhook log)
 // headers: the request's headers (the event type may be in one)
 export async function handlePylonEvent(b, headers) {
   b = b && typeof b === 'object' ? b : {};
-  const type = typeOf(b, headers), id = projectOf(b), who = detailsOf(b);
+  const ref = str(attrsOf(b).project_reference_number).slice(0, 80);
+  const type = typeOf(b, headers), id = projectOf(b), who = { ...(ref ? { reference: ref } : {}), ...detailsOf(b) };
   const out = (used, did) => ({ ok: true, used, did, type, projectId: id, ...who });
   try {
     if (type === 'events.test_sent') {
@@ -161,9 +174,9 @@ export async function handlePylonEvent(b, headers) {
       return out('test', 'test event noted: the webhook works');
     }
     const field = USED[type];
-    if (!field) { console.log('pylon webhook: ignored event', type || '(no type)', 'project', id || '(none)'); return out(false, 'ignored: event type not used'); }
+    if (!field) { console.log('pylon webhook: ignored event', type || '(no type)', 'project', id || '(none)'); return out(false, 'not used: Eltra doesn’t act on ' + (type || 'this') + ' events'); }
     if (!id) { console.log('pylon webhook:', type, 'had no project id'); return out(false, 'ignored: no Pylon project id in the event'); }
-    if (!who.customer) Object.assign(who, Object.fromEntries(Object.entries(await lookUp(id)).filter(([, v]) => v)));
+    if (!who.customer || !who.address) Object.assign(who, Object.fromEntries(Object.entries(await lookUp(id)).filter(([, v]) => v)));
     const at = whenOf(b), first = await remember(id, field, at);
     console.log('pylon webhook:', type, 'project', id, at, first ? '(first)' : '(already known)');
     if (field === 'sharedAt') return out(field, first ? 'proposal sent date recorded (' + melbWhen(at) + '): follow-up clock started' : 'proposal shared again: sent date already recorded, follow-up clock unchanged');
