@@ -20,7 +20,7 @@
 //  • every Monday morning → "Do payroll", every Saturday morning → "Do ServiceM8" (Ethan, Accounts, due that day)
 // Runs on a schedule (functions/automations.mjs) and whenever the dashboard loads the to-do list (at most every 15 min).
 import { store, runAs, melbToday, melbDayStart } from './util.mjs';
-import { addTodo, loadTodos, updateTodo, FOLLOW_SECTION } from './todos.mjs';
+import { addTodo, loadTodos, updateTodo, deleteTodo, FOLLOW_SECTION } from './todos.mjs';
 import { pylon, pylonReady, pylonProject, pylonDesign, DESIGN_FIELDS, toolByName, invitee, eventOut, bodyText, hdr } from './tools.mjs';
 import { googleStatus, g, CAL, GMAIL } from './google.mjs';
 import { claudeJSON } from './claude.mjs';
@@ -643,6 +643,67 @@ async function weeklyTodos(s) {
   return out;
 }
 
+// ---- One CES to-do per job (Will asked for this) ----
+// A job booked over several days ("Kirk Donaldson Install (Day 1)", "(Day 2)") can end up saved as more than one job,
+// so jobs are grouped by customer: "Create the CES for <customer>" is added once, due on the last install day, and
+// never while one for that customer is still open.
+const CES_SECTION = 'Grid & Compliance - CES', CES_RE = /^\s*create the ces\b/i;
+const cesText = (n) => 'Create the CES for ' + n + ' and send it to the inspector';
+// the customer without "Install", "(Day 2)" etc. ("Kirk Donaldson Install (Day 2)" → "Kirk Donaldson")
+const cesName = (n) => { const c = installCustomer(n); return (c && c.name) || String(n || '').trim(); };
+// who a CES to-do is for: its customer, else its ref, else what it says
+const cesKeyOf = (t) => normName(cesName((t.meta && t.meta.customer) || String(t.ref || '').replace(/\s*·\s*auto\s*$/i, '').trim()
+  || String(t.text || '').replace(CES_RE, '').replace(/^\s*for\s+/i, '').replace(/\s+and send it to the inspector.*$/i, '')));
+// open jobs with an install date, grouped by customer → Map key → { name, day (the last install day), jobs }
+function cesGroups(jobs) {
+  const out = new Map();
+  for (const jb of jobs.list) {
+    if (!jb.installDate || jb.closed) continue;
+    const name = cesName(jb.name), k = normName(name); if (!k) continue;
+    const x = out.get(k);
+    if (!x) out.set(k, { name, day: jb.installDate, jobs: [jb] });
+    else { x.jobs.push(jb); if (jb.installDate > x.day) x.day = jb.installDate; if (normName(jb.name) === k) x.name = jb.name; }
+  }
+  return out;
+}
+// one-off clean-up: a customer with more than one open CES to-do keeps one (due on the last install day), the rest go
+async function cesCleanUp(groups) {
+  const byKey = new Map();
+  for (const t of (await loadTodos()).items) {
+    if (t.done || !CES_RE.test(t.text || '')) continue;
+    const k = cesKeyOf(t); if (!k) continue;
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(t);
+  }
+  const removed = [];
+  for (const [k, list] of byKey) {
+    if (list.length < 2) continue;
+    const grp = groups.get(k), day = (grp && grp.day) || list.map((t) => t.due || '').sort().pop();
+    const keep = list.find((t) => t.due === day) || list.slice().sort((a, b) => String(b.due || '').localeCompare(String(a.due || '')))[0];
+    const name = (grp && grp.name) || cesName(String(keep.ref || '').replace(/\s*·\s*auto\s*$/i, '')) || '';
+    await updateTodo(keep.id, { ...(day ? { due: day } : {}), ...(name ? { text: cesText(name) } : {}) });
+    for (const t of list) if (t !== keep) { await deleteTodo(t.id); removed.push(t.text); }
+  }
+  return removed;
+}
+// install day → the CES to-do for each customer whose last install day has arrived (in the last 3 days)
+async function cesTodos(groups, today, inDays, added) {
+  let items = null;
+  for (const [k, grp] of groups) {
+    if (grp.day > today || grp.day < inDays(-3) || grp.jobs.every((j) => j.flags && j.flags.ces)) continue;
+    items = items || (await loadTodos()).items;
+    const mine = items.filter((t) => CES_RE.test(t.text || '') && cesKeyOf(t) === k);
+    const open = mine.find((t) => !t.done);
+    const minDay = new Date(Date.parse(grp.day + 'T12:00:00Z') - 14 * 864e5).toISOString().slice(0, 10);
+    if (open) { if ((open.due || '') < grp.day) await updateTodo(open.id, { due: grp.day }); }          // never a second open one
+    else if (!mine.some((t) => (t.meta && t.meta.installDate === grp.day) || (t.due && t.due >= minDay))) {   // not already done for this install
+      const t = await addTodo({ owner: 'will', section: CES_SECTION, text: cesText(grp.name), due: grp.day, ref: grp.name + ' · auto', meta: { kind: 'ces', customer: grp.name, installDate: grp.day } });
+      items.push(t); added.push(t);
+    }
+    for (const j of grp.jobs) j.flags = { ...(j.flags || {}), ces: true };
+  }
+}
+
 // Always run as Will: these jobs use his Gmail and calendar, even when Ethan's dashboard is what triggered the check.
 export const runAutomations = (opts = {}) => runAs('will', () => automationsAsWill(opts));
 async function automationsAsWill({ force = false } = {}) {
@@ -780,7 +841,7 @@ async function automationsAsWill({ force = false } = {}) {
   }
 
   // 2. Reminders from each job's install date:
-  //    a week before → Ethan orders the stock (with the kit) · install day → Will creates the CES and sends it to the
+  //    a week before → Ethan orders the stock (with the kit) · last install day → Will creates the CES (once per job) and sends it to the
   //    inspector · 2 weeks after → Will lodges the DNSP commissioning notice (once the inspector has been).
   {
     const today = melbToday(0), inDays = (n) => melbToday(n);
@@ -826,16 +887,21 @@ async function automationsAsWill({ force = false } = {}) {
         added.push(await addTodo({ owner: 'ethan', section: 'Order stock', text: 'Order stock for ' + jb.name + ' (install ' + day + ')' + (jb.kit ? ': ' + jb.kit : ''), due: due < today ? today : due, ref: jb.name + ' · auto' }));
         jb.flags.stock = true;
       }
-      if (!jb.flags.ces && day <= today && day >= inDays(-3)) {
-        added.push(await addTodo({ owner: 'will', section: 'Grid & Compliance - CES', text: 'Create the CES for ' + jb.name + ' and send it to the inspector', due: today, ref: jb.name + ' · auto' }));
-        jb.flags.ces = true;
-      }
       if (!jb.flags.comm && day <= inDays(-14)) {
         const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (installed ' + day + ', inspection should be done)', due: today, ref: jb.name + ' · auto' });
         added.push(ct); jb.commTodoId = ct.id;
         jb.flags.comm = true;
       }
       if (jb.flags.comm && day < inDays(-60) && (!jb.folderId || jb.folderDone)) jb.closed = true;   // never close a job whose folder is still in Active Jobs
+    }
+    // install day → one CES to-do per customer job, on its last install day (a two-day job gets one, not two)
+    if (!first) {
+      const groups = cesGroups(jobs);
+      if (!s.cesDeduped) {   // one-off: remove the doubled-up open CES to-dos from before
+        try { const r = await cesCleanUp(groups); s.cesDeduped = new Date().toISOString(); if (r.length) console.log('removed doubled-up CES to-dos:', r.join(' | ')); }
+        catch (e) { console.log('CES clean-up failed', e.message); }
+      }
+      try { await cesTodos(groups, today, inDays, added); } catch (e) { console.log('CES to-dos failed', e.message); }
     }
     // DNSP pre-approval due dates follow the install date (set from the calendar, job_install_date, the dashboard or a
     // customer confirmation, and moved when it moves)
