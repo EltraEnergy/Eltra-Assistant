@@ -3,29 +3,56 @@
 // The secret can also come in an x-pylon-secret / x-webhook-secret header or as "Authorization: Bearer <secret>".
 // Anything without the right secret is turned away. Everything with it gets a quick 200, whatever the event type,
 // so Pylon never sees errors, retries or switches the destination off (see lib/pylon-events.mjs for what's used).
+// Every request, turned away or not, goes in the webhook log (lib/pylon-log.mjs; never the secret itself).
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { json } from '../lib/util.mjs';
-import { handlePylonEvent, loadPylonEvents } from '../lib/pylon-events.mjs';
+import { handlePylonEvent, loadPylonEvents, typeOf, projectOf } from '../lib/pylon-events.mjs';
+import { logEntry, addPylonLog } from '../lib/pylon-log.mjs';
 
 const MAX = 256 * 1024;
 const same = (a, b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
-function secretOk(req) {
+// '' when the secret is right, else why it was turned away (for the log)
+function secretProblem(req) {
   const real = String(process.env.PYLON_WEBHOOK_SECRET || '');
-  if (real.length < 16) return false;   // not set up yet: turn everything away
+  if (real.length < 16) return 'PYLON_WEBHOOK_SECRET isn’t set up in Netlify';   // not set up yet: turn everything away
   const url = new URL(req.url), auth = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   const given = [url.searchParams.get('key'), url.searchParams.get('secret'), req.headers.get('x-pylon-secret'), req.headers.get('x-webhook-secret'), auth].filter(Boolean);
-  return given.some((g) => same(g, real));
+  if (!given.length) return 'no secret in the request (check the URL in Pylon ends with ?key=…)';
+  return given.some((g) => same(g, real)) ? '' : 'wrong secret (check the URL in Pylon)';
+}
+async function readBody(req) {
+  try {
+    const raw = await req.text();
+    if (raw.length > MAX) return { body: {}, bad: 'body too big' };
+    return { body: JSON.parse(raw || '{}') };
+  } catch { return { body: {}, bad: 'body wasn’t JSON' }; }
 }
 
 export default async (req) => {
-  if (!secretOk(req)) return json(401, { error: 'Not allowed' });
+  const at = new Date().toISOString(), why = secretProblem(req);
+  if (why) {
+    // turned away: logged with the event type and project id only (so a wrong URL in Pylon shows up)
+    const first = req.method === 'POST' ? [].concat((await readBody(req)).body)[0] || {} : {};
+    await addPylonLog([logEntry({ at, type: req.method === 'POST' ? typeOf(first) : '(' + req.method + ' visit)', projectId: req.method === 'POST' ? projectOf(first) : '', secretOk: false, status: 401, did: 'rejected: ' + why })]);
+    return json(401, { error: 'Not allowed' });
+  }
   // with the secret, a plain visit shows whether Pylon's test event has arrived
-  if (req.method !== 'POST') { const ev = await loadPylonEvents().catch(() => ({})); return json(200, { ok: true, test_received: ev.test ? ev.test.at : null }); }
-  let body = {};
-  try {
-    const raw = await req.text();
-    body = raw.length > MAX ? {} : JSON.parse(raw || '{}');
-  } catch { console.log('pylon webhook: body wasn’t JSON'); }
-  for (const one of (Array.isArray(body) ? body : [body]).slice(0, 20)) await handlePylonEvent(one);   // never throws
+  if (req.method !== 'POST') {
+    const ev = await loadPylonEvents().catch(() => ({}));
+    await addPylonLog([logEntry({ at, type: '(' + req.method + ' visit)', secretOk: true, status: 200, did: 'status check: ' + (ev.test ? 'test event received ' + ev.test.at : 'no test event yet') })]);
+    return json(200, { ok: true, test_received: ev.test ? ev.test.at : null });
+  }
+  const { body, bad } = await readBody(req);
+  if (bad) {
+    console.log('pylon webhook:', bad);
+    await addPylonLog([logEntry({ at, secretOk: true, status: 200, did: 'error: ' + bad })]);
+    return json(200, { ok: true });
+  }
+  const log = [];
+  for (const one of (Array.isArray(body) ? body : [body]).slice(0, 20)) {
+    const r = await handlePylonEvent(one);   // never throws
+    log.push(logEntry({ at, type: r.type, projectId: r.projectId, customer: r.customer, address: r.address, secretOk: true, status: 200, did: r.did }));
+  }
+  await addPylonLog(log);
   return json(200, { ok: true });
 };
