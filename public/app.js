@@ -1640,34 +1640,57 @@
   // "Create in Pylon" on open "Send Pylon proposal to …" to-dos in Quoting - Send proposal (Will asked for this).
   // The customer's details come from the to-do; the project is set up uncommitted (no credits) after you confirm.
   var PYLON_BUSY = {}, PYLON_MADE = {};   // to-do id → 'Checking Pylon…' / 'Creating…'; to-do id → project link once created
-  var PYLON_STREET = /\d+[a-z]?\s+[a-z' ]+\b(st|street|rd|road|ave|avenue|ct|court|cres|crescent|dr|drive|pde|parade|pl|place|way|lane|ln|bvd|blvd|boulevard|hwy|highway|cl|close|tce|terrace|gr|grove|cct|circuit|sq|square|rise|walk|track|trk)\b\.?/i;
+  var PYLON_STREET = /\d+[a-z]?\s+[a-z' ]+?\b(st|street|rd|road|ave|av|avenue|ct|crt|court|cres|crs|cr|crescent|dr|drive|pde|parade|pl|place|way|lane|ln|bvd|blvd|boulevard|boulevarde|hwy|highway|cl|close|tce|terrace|gr|grove|cct|circuit|sq|square|rise|walk|track|trk|bend|esp|esplanade|row|mews|gdns|gardens|hts|heights|view|vista|loop|link|retreat|ridge|chase|grange|glade|gate|pkwy|parkway|prom|promenade)\b\.?/i;
+  var PYLON_STATE = /(?:,\s*|\s+|^)(vic|victoria|nsw|new south wales|qld|queensland|sa|south australia|wa|western australia|tas|tasmania|act|nt)\.?$/i;
   var pylonLink = function (id) { return 'https://app.getpylon.com/projects/' + encodeURIComponent(id); };
   var isProposalTodo = function (it) { return !it.done && /^send pylon proposal to\b/i.test(it.text || '') && /send proposal/i.test(it.section || ''); };
-  // { customer_name, street, suburb, state, postcode, phone, email }, or { missing: why } when there's no real address
+  // An address written any common way → { street, suburb, state, postcode } (postcode '' when it isn't there), or null.
+  // "67 Smoult Dr, Kurunjang VIC 3337", "2/60 Mary St Essendon", "7 Rupert Street West Footscray 3012",
+  // "Unit 2, 5 Main Rd, Point Cook, Victoria 3030". Unit numbers (2/60) stay in the street; no state → Victoria.
+  function pylonAddress(addr) {
+    var rest = String(addr || '').replace(/\s+/g, ' ').replace(/[,.\s]*(australia|aus)\.?\s*$/i, '').replace(/[,.\s]+$/, '').trim();
+    if (!rest || !/\d/.test(rest) || /\bconfirm|\bunknown|\btbc\b|\btba\b/i.test(rest)) return null;
+    var pc = /(?:^|[\s,])(\d{4})$/.exec(rest), postcode = '';
+    if (pc) { postcode = pc[1]; rest = rest.slice(0, pc.index).replace(/[,\s]+$/, ''); }
+    var st = PYLON_STATE.exec(rest), state = 'Victoria';
+    if (st && st.index > 0) { state = st[1]; rest = rest.slice(0, st.index).replace(/[,\s]+$/, ''); }
+    var street = '', suburb = '', parts = rest.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    var last = parts[parts.length - 1] || '';
+    if (parts.length > 1 && !/\d/.test(last) && /\d/.test(parts.slice(0, -1).join(' '))) {
+      // commas: the last part is the suburb ("12 Smith Bend, St Albans")
+      street = parts.slice(0, -1).join(', '); suburb = last;
+    } else {
+      // no commas: the street ends at the first street type ("2/60 Mary St | Essendon", "7 Rupert Street | West Footscray")
+      var sm = PYLON_STREET.exec(rest); if (!sm) return null;
+      street = rest.slice(0, sm.index + sm[0].length).replace(/[,\s]+$/, ''); suburb = rest.slice(sm.index + sm[0].length).replace(/^[,\s]+/, '');
+    }
+    suburb = suburb.replace(/\s*,\s*/g, ' ').trim();
+    if (!/\d/.test(street) || !/^[a-z][a-z' .-]*$/i.test(suburb)) return null;
+    return { street: street, suburb: suburb, state: state, postcode: postcode };
+  }
+  // { customer_name, street, suburb, state, postcode, phone, email, from, needPostcode }, or { missing: why } when there's
+  // no real address. The address comes from the last (brackets) in the to-do, then the to-do's note, then the calendar event.
   function pylonDetails(it) {
     var m = it.meta || {}, note = it.note || '';
-    var t = String(it.text || '').replace(/^send pylon proposal to\s+/i, ''), pm = /^(.+?)\s*\((.*)\)\s*$/.exec(t);
+    var t = String(it.text || '').replace(/^send pylon proposal to\s+/i, ''), pm = /^(.*)\(([^()]*)\)[^()]*$/.exec(t);
     var name = (m.customer || (pm ? pm[1] : t.split(',')[0]) || '').trim();
-    var addr = String(m.address || (pm ? pm[2] : t.split(',').slice(1).join(',')) || '').replace(/,?\s*(australia|aus)\.?\s*$/i, '').trim();
     var noteVal = function (label) { var x = new RegExp('^' + label + ':\\s*(.+)$', 'im').exec(note); return x && !/not in the booking/i.test(x[1]) ? x[1].trim() : ''; };
     var d = {
       customer_name: name,
       phone: m.phone || noteVal('Phone') || ((/(?:\+?61[\s-]?|\b0)[2-478](?:[\s-]?\d){8}\b/.exec(note) || [])[0] || ''),
       email: m.email || ((/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.exec(note) || [])[0] || '')
     };
-    if (m.addressToConfirm || /confirm/i.test(addr) || !PYLON_STREET.test(addr)) return { missing: 'This to-do has no street address yet. Add it to the to-do first.' };
-    var pc = /\b(\d{4})\s*$/.exec(addr); if (!pc) return { missing: 'The address has no postcode. Add it to the to-do first.' };
-    // "14 Grevillea Cres, Tarneit VIC 3029", "Unit 2, 5 Main Rd, Point Cook, Victoria 3030" or "5 Main Rd Point Cook 3030"
-    var rest = addr.slice(0, pc.index).replace(/[,\s]+$/, ''), st = /(?:,\s*|\s+)(vic|victoria|nsw|new south wales|qld|queensland|sa|south australia|wa|western australia|tas|tasmania|act|nt)\.?$/i.exec(rest);
-    if (st) rest = rest.slice(0, st.index);
-    var parts = rest.split(',').map(function (x) { return x.trim(); }).filter(Boolean), at = 0;
-    parts.some(function (x, i) { at = i; return PYLON_STREET.test(x); });
-    var street = parts.slice(0, at + 1).join(', '), suburb = parts.slice(at + 1).join(' ');
-    if (!suburb) { var sm = PYLON_STREET.exec(street); if (!sm) return { missing: 'Eltra couldn’t read the street from the address. Check it on the to-do.' }; suburb = street.slice(sm.index + sm[0].length).trim(); street = street.slice(0, sm.index + sm[0].length).trim(); }
-    if (!suburb) return { missing: 'The address has no suburb. Add it to the to-do first.' };
-    d.street = street; d.suburb = suburb; d.state = st ? st[1] : 'Victoria'; d.postcode = pc[1];
+    var tries = [
+      [pm ? pm[2] : t.split(',').slice(1).join(','), 'the to-do'],
+      [noteVal('Address'), 'the to-do’s note'],
+      [m.address, 'the calendar event']
+    ], a = null;
+    tries.some(function (x) { a = pylonAddress(x[0]); if (a) a.from = x[1]; return !!a; });
+    if (!a) return { missing: 'This to-do has no street address yet. Add it in brackets at the end of the to-do, e.g. (2/60 Mary St Essendon).' };
+    d.street = a.street; d.suburb = a.suburb; d.state = a.state; d.postcode = a.postcode; d.from = a.from; d.needPostcode = !a.postcode;
     return d;
   }
+  var pylonAddrText = function (d) { return [d.street, d.suburb, d.state, d.postcode].filter(Boolean).join(', '); };
   function pylonBtn(it) {
     if (!isProposalTodo(it)) return '';
     if (PYLON_BUSY[it.id]) return '<button type="button" class="tdraft" disabled>' + esc(PYLON_BUSY[it.id]) + '</button> ';
@@ -1676,28 +1699,44 @@
     if (had) return '<a class="tdraft" href="' + esc(pylonLink(had[1])) + '" target="_blank" rel="noopener">Open in Pylon</a> ';
     var d = pylonDetails(it);
     if (d.missing) return '<button type="button" class="tdraft" disabled title="' + esc(d.missing) + '">Address needed</button> ';
-    return '<button type="button" class="tdraft" data-pylon title="Set up this customer’s Pylon project (no credits used)">Create in Pylon</button> ';
+    return '<button type="button" class="tdraft" data-pylon title="' + esc('Set up this customer’s Pylon project (no credits used) at ' + pylonAddrText(d) + (d.needPostcode ? ' (postcode looked up when you click)' : '')) + '">Create in Pylon</button> ';
   }
   function pylonCreate(it) {
     var d = pylonDetails(it); if (d.missing) return;
     var busy = function (txt) { if (txt) PYLON_BUSY[it.id] = txt; else delete PYLON_BUSY[it.id]; renderTodos(); };
     var done = function (r) { if (r.todos) todos = r.todos; busy(''); return r; };
     var fail = function (e) { busy(''); $('todoErr').textContent = e.message; $('todoErr').hidden = false; };
+    var looked = false;
     $('todoErr').hidden = true;
-    busy('Checking Pylon…');
-    // first check Pylon for a project for this customer, so a second one is never made
-    api('todos', { method: 'POST', body: { action: 'pylon', step: 'check', id: it.id, details: d } }).then(done).then(function (r) {
-      // already in Pylon: its id is now in the to-do's note, so the button has become "Open in Pylon"
-      if (r.exists) { $('vHint').textContent = d.customer_name + ' already has a Pylon project, so no new one was made. Use Open in Pylon on the to-do.'; return; }
-      var ok = confirm('Create a Pylon project for ' + d.customer_name + '?\n\n' + [d.street, d.suburb, d.state, d.postcode].join(', ') +
-        (d.phone || d.email ? '\n' + [d.phone, d.email].filter(Boolean).join(' · ') : '') +
-        '\n\nIt waits in Pylon under "Awaiting activation", so no credits are used until you confirm the location there. Set the phases and roof details in Pylon.');
-      if (!ok) return;
-      busy('Creating…');
-      return api('todos', { method: 'POST', body: { action: 'pylon', step: 'create', id: it.id, details: d } }).then(function (r2) {
-        if (r2.created) PYLON_MADE[it.id] = r2.link;
-        done(r2);
-        $('vHint').textContent = r2.created ? 'Pylon project set up for ' + d.customer_name + '. Confirm the pin in Pylon › Awaiting activation to start designing.' : d.customer_name + ' already has a Pylon project, so no new one was made.';
+    // no postcode in the address: look it up from the suburb, and Will checks it (or types it) before anything else
+    var postcode = !d.needPostcode ? Promise.resolve(true) : (busy('Finding postcode…'), api('todos', { method: 'POST', body: { action: 'pylon', step: 'postcode', suburb: d.suburb, state: d.state } }).catch(function () { return {}; }).then(function (r) {
+      busy('');
+      var v = prompt((r.postcode ? 'Postcode for ' + d.suburb + ' (Eltra looked it up, check it’s right):' : 'Eltra couldn’t find the postcode for ' + d.suburb + '. Type it in:'), r.postcode || '');
+      if (v === null) return false;
+      v = v.trim();
+      if (!/^\d{4}$/.test(v)) { fail(new Error('The postcode needs to be 4 digits, so nothing was created.')); return false; }
+      d.postcode = v; looked = true;
+      return true;
+    }));
+    postcode.then(function (go) {
+      if (!go) return;
+      busy('Checking Pylon…');
+      // first check Pylon for a project for this customer, so a second one is never made
+      return api('todos', { method: 'POST', body: { action: 'pylon', step: 'check', id: it.id, details: d } }).then(done).then(function (r) {
+        // already in Pylon: its id is now in the to-do's note, so the button has become "Open in Pylon"
+        if (r.exists) { $('vHint').textContent = d.customer_name + ' already has a Pylon project, so no new one was made. Use Open in Pylon on the to-do.'; return; }
+        var ok = confirm('Create a Pylon project for ' + d.customer_name + '?\n\nAddress it will use (from ' + d.from + '):\n' + pylonAddrText(d) +
+          (looked ? '\n(postcode looked up from the suburb)' : '') +
+          (d.phone || d.email ? '\n\n' + [d.phone, d.email].filter(Boolean).join(' · ') : '') +
+          '\n\nIf the address is wrong, press Cancel and fix it in the brackets on the to-do.' +
+          '\n\nIt waits in Pylon under "Awaiting activation", so no credits are used until you confirm the location there. Set the phases and roof details in Pylon.');
+        if (!ok) return;
+        busy('Creating…');
+        return api('todos', { method: 'POST', body: { action: 'pylon', step: 'create', id: it.id, details: d } }).then(function (r2) {
+          if (r2.created) PYLON_MADE[it.id] = r2.link;
+          done(r2);
+          $('vHint').textContent = r2.created ? 'Pylon project set up for ' + d.customer_name + '. Confirm the pin in Pylon › Awaiting activation to start designing.' : d.customer_name + ' already has a Pylon project, so no new one was made.';
+        });
       });
     }).catch(fail);
   }

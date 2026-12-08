@@ -10,7 +10,7 @@ export default async (req) => {
     if (req.method === 'GET') { await runAutomations().catch(() => null); return json(200, await pruneTodos()); }
     if (req.method !== 'POST') return json(405, { error: 'Not allowed' });
     const b = await req.json().catch(() => ({}));
-    // "Create in Pylon" button on a Send proposal to-do: { action: 'pylon', id, details, step: 'check' | 'create' }
+    // "Create in Pylon" button on a Send proposal to-do: { action: 'pylon', id, details, step: 'check' | 'create' } or { action: 'pylon', step: 'postcode', suburb, state }
     if (b.action === 'pylon') { const r = await pylonTodo(b); return json(200, { ...r, todos: await pruneTodos() }); }
     if (b.action === 'add') await addTodo(b);
     else if (b.action === 'update') await updateTodo(b.id, b);
