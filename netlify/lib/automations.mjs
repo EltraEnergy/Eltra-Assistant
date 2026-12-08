@@ -1,7 +1,7 @@
 // Automatic to-dos, so nothing slips:
 //  • a Pylon proposal gets signed  → install booking and DNSP pre-approval to-dos (plus the welcome email to-do when WELCOME_EMAIL_TODO is on).
 //    The pre-approval has no due date until the install date is known, then it's due 7 days before and moves with it
-//  • a proposal has sat unsigned for 3+ days → a follow-up to-do in Quoting - Follow ups (day 3, 7 and 14)
+//  • a proposal has sat unsigned for 3+ days since it was sent → a follow-up to-do in Quoting - Follow ups (day 3, 7 and 14)
 //  • a proposal or signed design includes Solar Victoria (battery rebate or interest-free loan) → a "Lodge Solar Victoria application" to-do (once per project)
 //  • an "Install - name" event appears in the calendar for a signed job → install date, DNSP pre-approval and stock to-dos, and a note to Will
 //  • every sales visit in Will's calendar (today and the last 7 days, checked hourly by functions/site-proposals.mjs) →
@@ -27,6 +27,7 @@ import { claudeJSON } from './claude.mjs';
 import { sendWeeklySummaries, sendTo } from './weekly.mjs';
 import { loadJobs, saveJobs, upsertJob, setInstall, findJob, normName, PRE_APPROVAL_SECTION, preApprovalText, findPreApproval, preApprovalDue, syncPreApprovals } from './jobs.mjs';
 import { watchInstallChecks, isHold } from './install-check.mjs';
+import { loadPylonEvents, pylonEventsFor } from './pylon-events.mjs';
 import { jobFolderOnSigning, jobFolderDone, jobFolderReport, tidyLooseQuoteFolders } from './jobfolders.mjs';
 
 const STATE = 'automations';
@@ -61,7 +62,10 @@ const custOf = (summary) => String(summary || '').replace(/^\s*install(ation)?\s
 function kitFor(s, who) { const w = norm(who); if (!w) return ''; const k = Object.keys(s.kits || {}).find((n) => n && (w.includes(n) || n.includes(w))); return k ? s.kits[k] : ''; }
 
 // ---- Proposal follow-up sequence ----
-// Three touches per unsigned proposal, counted from when its design was made in Pylon: day 3, day 7, day 14.
+// Three touches per unsigned proposal, counted from the day it went out: day 3, day 7, day 14. The sent date is when
+// Pylon says it was first shared (webhook, see pylon-events.mjs), else Will's first Sent email to the customer with a
+// Pylon proposal or compare link; with neither, no follow-up yet (and an open one made too early is taken back).
+// Signed in Pylon (webhook) stops the sequence.
 // The next touch only comes once the previous to-do is ticked off and its day has arrived; deleting a follow-up
 // to-do stops the sequence for that customer. At most 3 new follow-ups a day; extras roll over to the next day.
 // Before a follow-up is added, Will's emails with the customer's own address are checked (see emailTalks):
@@ -97,33 +101,88 @@ async function saidNo(name, m) {
     return { no: !!r.said_no, summary: String(r.summary || '').slice(0, 120) };
   } catch { return { no: SAID_NO.test(text), summary: text.replace(/\s+/g, ' ').slice(0, 120) }; }
 }
+// When did the proposal go out? Pylon's webhook first (first shared, else first opened: see pylon-events.mjs), else the
+// earliest email in Will's Sent mail to the customer's own address with a Pylon proposal or compare link in it.
+// → ISO time, '' when there's no sign of it yet, null when Eltra couldn't check (tried again next run).
+const PYLON_LINK = /https?:\/\/[^\s"'<>]*pylon[^\s"'<>]*\/(?:[^\s"'<>]*\/)?(?:web_)?(?:proposals?|compare)\b/i;
+function mailText(payload) {   // plain and html parts as they are (so links in buttons count too)
+  let out = '';
+  (function walk(p) { if (!p) return; if (/^text\/(plain|html)$/i.test(p.mimeType || '') && p.body && p.body.data && !p.filename) out += Buffer.from(p.body.data, 'base64url').toString('utf8'); (p.parts || []).forEach(walk); })(payload);
+  return out;
+}
+async function sentDate(s, p, email, google, budget) {
+  const ev = pylonEventsFor(budget.pylonEv, p.id);
+  if (ev.sharedAt || ev.viewedAt) return ev.sharedAt || ev.viewedAt;
+  s.sentMail = s.sentMail || {}; s.sentChecked = s.sentChecked || {};
+  if (s.sentMail[p.id]) return s.sentMail[p.id];
+  if (!email) return '';
+  if (!google || !google.connected) return null;
+  if (s.sentChecked[p.id] && Date.now() - Date.parse(s.sentChecked[p.id]) < 6 * 3600e3) return '';   // looked recently
+  if ((budget.sentChecks = (budget.sentChecks || 0) + 1) > TALK_CHECKS || Date.now() - budget.started > 14000) return null;
+  try {
+    const since = Math.floor(((Date.parse(s.designAt[p.id]) || Date.now() - 120 * 864e5) - 864e5) / 1000);
+    const r = await g(GMAIL + '/messages?maxResults=5&q=' + encodeURIComponent('in:sent to:' + email + ' after:' + since));
+    const ms = await Promise.all((r.messages || []).map((m) => g(GMAIL + '/messages/' + m.id + '?format=full')));
+    const hit = ms.filter((m) => PYLON_LINK.test(mailText(m.payload))).map((m) => +m.internalDate || 0).filter(Boolean).sort((a, b) => a - b)[0];
+    if (hit) return (s.sentMail[p.id] = new Date(hit).toISOString());
+    s.sentChecked[p.id] = new Date().toISOString();
+    return '';
+  } catch (e) { console.log('proposal sent check failed', p.id, e.message); return null; }
+}
+const sentDayOf = (ms) => new Date(ms).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' });
+
 async function followUpStep(s, p, name, google, today, budget) {   // budget.drafts no longer used for drafting
   const f = s.follow[p.id] || { stage: 0 };
   if (f.stopped || f.stage >= STAGE.length) return false;
-  // previous touch: still open → wait; deleted (not ticked) → stop the sequence
+  const ev = pylonEventsFor(budget.pylonEv, p.id);
+  if (ev.signedAt) { f.stopped = true; f.stopReason = 'signed in Pylon'; f.lastAt = f.lastAt || ev.signedAt; s.follow[p.id] = f; return false; }   // signed (webhook): no more follow-ups
+  // previous touch: still open → wait (re-dated or taken back below); deleted (not ticked) → stop the sequence
+  let open = null;
   if (f.todoId) {
     const t = budget.todos.items.find((x) => x.id === f.todoId);
     if (!t) { f.stopped = true; s.follow[p.id] = f; return false; }
-    if (!t.done) return false;
+    if (!t.done) open = t;
   }
-  // when was the proposal made? (the primary design's creation date, cached)
+  // when was the design made? (the primary design's creation date, cached): the proposal can't have gone out before it
   s.designAt = s.designAt || {};
   if (!s.designAt[p.id]) {
     const ds = await pylon('/solar_designs/' + p.primary_design_id + '?fields[solar_designs]=created_at').catch(() => null);
     s.designAt[p.id] = (ds && ds.data && ds.data.attributes && ds.data.attributes.created_at) || p.createdAt || new Date().toISOString();
   }
-  const sentDays = (Date.now() - Date.parse(f.talkAt || s.designAt[p.id])) / 864e5;   // after talks: counted from their last reply
+  const designDays = (Date.now() - Date.parse(s.designAt[p.id])) / 864e5;
+  if (!open && !f.talkAt && (designDays < FOLLOW_DAYS[f.stage] || designDays > 120)) return false;   // too new to be due, or too old to chase
+  // follow-ups count from the day the proposal went out (not the site visit or the Pylon project/design dates)
+  const email = String((p.customer && p.customer.email) || '').trim(), emailOk = /^[^\s@{}()]+@[^\s@{}()]+$/.test(email);
+  const sent = await sentDate(s, p, emailOk ? email : '', google, budget);
+  if (sent === null) return false;                                   // couldn't check: try next run
+  if (open) {
+    if (!sent && !f.talkAt) {                                        // no sign the proposal has gone out: take this follow-up back
+      await deleteTodo(open.id);
+      budget.todos.items = budget.todos.items.filter((x) => x.id !== open.id);
+      f.stage = Math.max(0, f.stage - 1); delete f.todoId; if (!f.stage) delete f.lastAt;
+      s.follow[p.id] = f;
+      console.log('follow-up taken back (no proposal sent date yet):', name);
+    } else if (sent && !f.talkAt && f.stage >= 1) {                  // made too early: move it to its proper day
+      const dueMs = Date.parse(sent) + FOLLOW_DAYS[f.stage - 1] * 864e5, due = sentDayOf(dueMs);
+      if ((open.due || '') < due) {
+        await updateTodo(open.id, { due, append_note: 'Moved to ' + due + ': the proposal went out on ' + sentDayOf(Date.parse(sent)) + '.' });
+        open.due = due; f.lastAt = new Date(dueMs).toISOString(); s.follow[p.id] = f;
+      }
+    }
+    return false;
+  }
+  if (!sent && !f.talkAt) return false;                              // no sign the proposal has gone out yet: no follow-up
+  const sentDays = (Date.now() - Date.parse(f.talkAt || sent)) / 864e5;   // after talks: counted from their last reply
   if (!isFinite(sentDays)) return false;
   if (sentDays > 60) return false;                                   // too old to chase
   if (sentDays < FOLLOW_DAYS[f.stage]) return false;                 // not due yet
   if (f.lastAt && (Date.now() - Date.parse(f.lastAt)) / 864e5 < FOLLOW_DAYS[f.stage] - (FOLLOW_DAYS[f.stage - 1] || 0) - 0.5) return false;   // keep the gap since the last touch
   if (s.followDay.count >= FOLLOW_PER_DAY) return false;            // today's quota used: next run tomorrow
   // in talks, or said no? (Will's Gmail, the customer's own address only; no email or no Google → as before)
-  const email = String((p.customer && p.customer.email) || '').trim();
-  if (email && /^[^\s@{}()]+@[^\s@{}()]+$/.test(email) && google && google.connected) {
+  if (emailOk && google && google.connected) {
     if ((budget.talks = (budget.talks || 0) + 1) > TALK_CHECKS || Date.now() - budget.started > 14000) return false;   // try next run
     let talk;
-    try { talk = await emailTalks(email, Date.parse(s.designAt[p.id]) || Date.now() - 60 * 864e5); }
+    try { talk = await emailTalks(email, Date.parse(sent || s.designAt[p.id]) || Date.now() - 60 * 864e5); }
     catch (e) { console.log('follow-up email check failed', name, e.message); return false; }   // Gmail hiccup: try next run
     if (talk.theirsId && talk.theirsId !== f.heardId) {             // a reply we haven't read yet
       const m = await g(GMAIL + '/messages/' + talk.theirsId + '?format=full').catch(() => null);
@@ -140,7 +199,7 @@ async function followUpStep(s, p, name, google, today, budget) {   // budget.dra
   }
   const st = STAGE[f.stage];
   // no email is written here: the Draft email button on this to-do asks Eltra to draft it in front of Will, for approval
-  const t = await addTodo({ owner: 'will', section: FOLLOW_SECTION, text: st.text(name), due: today, ref: name + ' · auto', meta: { kind: 'followup', stage: f.stage + 1, of: STAGE.length, customer: name, email: (p.customer && p.customer.email) || '', projectId: p.id, brief: st.brief, sentDays: Math.round(sentDays) } });
+  const t = await addTodo({ owner: 'will', section: FOLLOW_SECTION, text: st.text(name), due: today, ref: name + ' · auto', note: ev.viewedAt ? 'Opened the proposal in Pylon on ' + new Date(ev.viewedAt).toLocaleDateString('en-AU', { timeZone: 'Australia/Melbourne', weekday: 'short', day: 'numeric', month: 'short' }) + '.' : undefined, meta: { kind: 'followup', stage: f.stage + 1, of: STAGE.length, customer: name, email: (p.customer && p.customer.email) || '', projectId: p.id, brief: st.brief, sentDays: Math.round(sentDays) } });
   s.follow[p.id] = { ...f, stage: f.stage + 1, lastAt: new Date().toISOString(), todoId: t.id };
   s.followDay.count++;
   return true;
@@ -731,6 +790,7 @@ async function automationsAsWill({ force = false } = {}) {
     s.followed = [];
     const todos = await loadTodos();
     budget.todos = todos;
+    budget.pylonEv = await loadPylonEvents();   // proposal shared / opened / signed, from Pylon's webhook
     // Solar Victoria check: on its first run, skip proposals older than 14 days so old jobs don't flood the list
     const svFirst = !s.sv; s.sv = s.sv || {}; budget.svFetches = 0;
     for (const raw of projects) {
@@ -915,7 +975,8 @@ async function automationsAsWill({ force = false } = {}) {
   s.signed = s.signed.slice(-500);
   if (s.sv) { const keys = Object.keys(s.sv); keys.slice(0, Math.max(0, keys.length - 300)).forEach((k) => delete s.sv[k]); }   // keep the newest 300 projects
   delete s.installs; delete s.kits;
-  if (s.follow) for (const k of Object.keys(s.follow)) if (s.follow[k].stopped || s.follow[k].stage >= 3) { if (Date.now() - Date.parse(s.follow[k].lastAt || 0) > 90 * 864e5) { delete s.follow[k]; if (s.designAt) delete s.designAt[k]; } }
+  if (s.follow) for (const k of Object.keys(s.follow)) if (s.follow[k].stopped || s.follow[k].stage >= 3) { if (Date.now() - Date.parse(s.follow[k].lastAt || 0) > 90 * 864e5) { delete s.follow[k]; if (s.designAt) delete s.designAt[k]; if (s.sentMail) delete s.sentMail[k]; } }
+  if (s.sentChecked) for (const k of Object.keys(s.sentChecked)) if (Date.now() - Date.parse(s.sentChecked[k]) > 864e5) delete s.sentChecked[k];
   s.signedLog = s.signedLog.filter((x) => Date.now() - Date.parse(x.at) < 30 * 864e5);
   s.lastRun = new Date().toISOString();
   await store().setJSON(STATE, s);
