@@ -36,7 +36,7 @@ export function logEntry(e) {
   return {
     id: randomBytes(6).toString('hex'), at, when: melbWhen(at),
     type: s(e.type, 80) || '(no event type)', projectId: s(e.projectId, 80), reference: s(e.reference, 80), customer: s(e.customer, 80), address: s(e.address, 160),
-    secretOk: !!e.secretOk, status: +e.status || 0, did: s(e.did, 300), ...(e.shape ? { shape: e.shape } : {})
+    secretOk: !!e.secretOk, status: +e.status || 0, did: s(e.did, 600), ...(e.shape ? { shape: e.shape } : {})
   };
 }
 

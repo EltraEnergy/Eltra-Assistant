@@ -4,7 +4,8 @@
 //                           the customer's open "Send Pylon proposal to …" to-do in Quoting - Send proposal is ticked off
 //  • proposals.viewed     → the first time the customer opened it is kept; every view (once a day) is noted on their
 //                           follow-up or "Send Pylon proposal" to-do ("Viewed by customer 8 Dec, 3:33 pm")
-//  • web_proposals.signed → no more follow-ups for that customer
+//  • web_proposals.signed → no more follow-ups for that customer; then the customer's GoHighLevel opportunity is created
+//                           (or filled in) in Installations › New Customer with Value, Address and Features (ghl-signed.mjs)
 //  • events.test_sent     → logged, so the setup can be checked
 // Anything else is logged (event type and project id) and otherwise ignored.
 // Saved per Pylon project id in one blob ('pylon-events'); the follow-up automation reads it (see automations.mjs).
@@ -234,7 +235,10 @@ export async function handlePylonEvent(b, headers) {
     }
     if (field === 'viewedAt') return out(field, await viewedNote(id, who.customer, at));
     const noted = first && await noteFollowUp(id, 'Signed the proposal in Pylon on ' + melbDay(at) + ': no more follow-ups needed.');
-    return out(field, first ? 'signed noted: no more follow-ups' + (noted ? ' (note added to the follow-up to-do)' : '') : 'signed again: already noted');
+    const signed = first ? 'signed noted: no more follow-ups' + (noted ? ' (note added to the follow-up to-do)' : '') : 'signed again: already noted';
+    // then the GoHighLevel opportunity for the welcome email (see ghl-signed.mjs; never throws, never doubles up)
+    const ghlDid = await import('./ghl-signed.mjs').then((m) => m.ghlOnSigned(id, who)).catch((e) => 'GoHighLevel step not run (' + e.message + ')');
+    return out(field, signed + '; ' + ghlDid);
   } catch (e) {
     console.log('pylon webhook: failed on', type, 'project', id, e.message);
     return out(false, 'error: ' + e.message);
