@@ -7,13 +7,14 @@
 // customer for 4 months) are remembered, and an STC to-do for that customer already on the list (open or ticked) is kept instead.
 // ESVConnect "is ready for review" / "is now available for review" emails are skipped: they only confirm Will lodged the
 // certificate, not the inspector's signed-off CES. If Claude isn't sure which kind of email it is, it is skipped too.
+// The day the CES arrived (and its number) is also saved on the customer's job.
 // Read-only: nothing is sent, archived, labelled or marked read (Gmail GET calls only). Runs from functions/ces-scan.mjs.
 import { store, runAs, melbToday, clip, tz } from './util.mjs';
 import { googleStatus, g, GMAIL } from './google.mjs';
 import { loadTodos, addTodo, customerOf, STC_SECTION } from './todos.mjs';
 import { claudeJSON } from './claude.mjs';
 import { hdr, bodyText, attachments, pylon, pylonReady, pylonProject } from './tools.mjs';
-import { loadJobs, findJob, normName } from './jobs.mjs';
+import { loadJobs, saveJobs, findJob, normName } from './jobs.mjs';
 import { jobFolderList } from './jobfolders.mjs';
 
 const KEY = 'ces-scan';
@@ -156,6 +157,12 @@ async function scan({ budgetMs = 20000 } = {}) {
             meta: { kind: 'stc', ces: cesKey(info.ces_number), addr: info.addr, customer, matchedFrom: from, messageId: id } });
           added.push(t.text);
         }
+        // the signed-off CES has arrived: note it on the job, so the "Chase inspector" to-do isn't added and the DNSP
+        // commissioning to-do is added straight away (see automations.mjs)
+        try {
+          const jobs = await loadJobs(), j = findJob(jobs, customer);
+          if (j && !j.cesAt) { j.cesAt = melbToday(0); if (info.ces_number) j.cesNumber = info.ces_number; await saveJobs(jobs); }
+        } catch (e) { console.log('CES scan: job not updated', e.message); }
         s.done = (s.done || []).concat({ ces: cesKey(info.ces_number), addr: info.addr, customer: normName(customer), messageId: id, at: new Date().toISOString() }).slice(-300);
       }
       seen.add(id);

@@ -5,7 +5,7 @@ import { currentUser } from './util.mjs';
 import { loadPrefs, portalFor } from './prefs.mjs';
 import { loadContent, updateItem, deleteItems, markPosted } from './content.mjs';
 import { addProposal, decide, loadImprove, refreshBuilds } from './improve.mjs';
-import { loadJobs, saveJobs, setInstall, parseDay, findJob, normName, syncPreApprovals } from './jobs.mjs';
+import { loadJobs, saveJobs, setInstall, parseDay, findJob, normName, syncPreApprovals, updateJobFields, jobTickTodos, jobMissing, JOB_DATES, JOB_TICKS } from './jobs.mjs';
 import { jobFolderReport } from './jobfolders.mjs';
 import { smsReady, smsProvider, smsSender, sendSms, auMobile, auMobileLocal } from './sms.mjs';
 import { SKILLS, HOOKS, VOICE_TEMPLATE, RUBRIC } from './instagram-data.mjs';
@@ -196,8 +196,17 @@ export function eventOut(e) {
     location: e.location || (who && who.address) || null, customer: who,
     // a sales appointment, never an install or other job booking
     sales_visit: /appointment details|assessment|site visit|consult|quote|sales/i.test((e.summary || '') + ' ' + (e.description || '')) && !/install|commission|inspection|service call|maintenance/i.test(e.summary || ''),
-    description: who ? null : clip(strip(e.description || ''), 300) || null, link: e.htmlLink
+    description: who ? null : clip(strip(e.description || ''), 300) || null, link: e.htmlLink,
+    attending: attendingName(e, who)
   };
+}
+// One name for who the visit is with (Will asked for this): the booked customer, else the first guest who isn't us
+// (name, else the part of their email before the @), else null.
+function attendingName(e, who) {
+  if (who && who.name) return clip(who.name, 60);
+  const g = (e.attendees || []).find((a) => !a.self && !a.organizer && !a.resource && !/eltra|calendar\.google|resource\.calendar/i.test(a.email || ''));
+  if (!g) return null;
+  return clip(g.displayName || String(g.email || '').split('@')[0].replace(/[._]+/g, ' '), 60) || null;
 }
 // Recent conversations, one row per thread, with who sent the last message
 export async function gmailThreads(query, max) {
@@ -1461,7 +1470,7 @@ const folderStatus = (x, where) => {
 };
 tool({
   name: 'jobs_list', group: 'core',
-  description: 'Signed jobs Eltra is tracking: customer, kit, install date (and where it came from), and which after-sale reminders have gone out (stock a week before, CES on the day, DNSP commissioning 2 weeks after), plus the link to the customer\'s Drive folder and where it is right now in Customer Quotes › Quoted Jobs / Active Jobs / Completed Jobs (it moves to Completed Jobs once the commissioning to-do is ticked). untracked_active_folders lists folders in Active Jobs that no tracked job uses (e.g. jobs signed before Eltra tracked them).',
+  description: 'Signed jobs Eltra is tracking: customer, kit, install date (and where it came from), the money and compliance dates (deposit received, final invoice sent, invoice paid, STCs lodged, commissioned, signed-off CES), the Solar Victoria rebate and finance ticks, and which after-sale reminders have gone out (stock by the brand\'s lead time, CES the day after the install, DNSP commissioning when the signed-off CES arrives or 2 weeks after), plus the link to the customer\'s Drive folder and where it is right now in Customer Quotes › Quoted Jobs / Active Jobs / Completed Jobs (it moves to Completed Jobs only once the invoice is paid, the STCs are lodged and commissioning is done). untracked_active_folders lists folders in Active Jobs that no tracked job uses (e.g. jobs signed before Eltra tracked them).',
   input_schema: { type: 'object', properties: {} },
   async run() {
     const d = await loadJobs();
@@ -1479,7 +1488,9 @@ tool({
       }
     } catch (e) { drive_note = 'Couldn’t check Google Drive just now (' + String(e.message || e).slice(0, 150) + '), so folder_status is Eltra’s last record.'; }
     return {
-      jobs: d.list.filter((x) => !x.closed).map((x) => ({ customer: x.name, install_date: x.installDate || 'not set', set_by: x.installSource, kit: x.kit, reminders_sent: x.flags, date_check: x.dateCheck ? { proposed_date: x.dateCheck.date, status: x.dateCheck.status } : undefined, folder: x.folderUrl || undefined, folder_status: folderStatus(x, rep && rep.location[x.id]) })),
+      jobs: d.list.filter((x) => !x.closed).map((x) => ({ customer: x.name, install_date: x.installDate || 'not set', install_first_day: x.installStart, set_by: x.installSource, kit: x.kit, reminders_sent: x.flags,
+        deposit_received: x.depositReceived || 'not yet', invoice_sent: x.invoiceSent || 'not yet', invoice_paid: x.invoicePaid || 'not yet', stcs_lodged: x.stcsLodged || 'not yet', commissioned: x.commissioned || 'not yet',
+        signed_off_ces: x.cesAt ? x.cesAt + (x.cesNumber ? ' (' + x.cesNumber + ')' : '') : 'not yet', rebate_needed: !!x.rebateNeeded, finance_needed: !!x.financeNeeded, still_needed_to_complete: jobMissing(x), date_check: x.dateCheck ? { proposed_date: x.dateCheck.date, status: x.dateCheck.status } : undefined, folder: x.folderUrl || undefined, folder_status: folderStatus(x, rep && rep.location[x.id]) })),
       untracked_active_folders: rep && rep.untracked.length ? rep.untracked : undefined,
       drive_note,
     };
@@ -1487,7 +1498,7 @@ tool({
 });
 tool({
   name: 'job_install_date', group: 'core',
-  description: 'Record or move a job\'s install date. Use it whenever Will or Ethan says when an install is, books one, or moves one ("Sarah\'s install is Tuesday", "move Mark to the 3rd"). The stock order (a week before), CES (on the day) and DNSP commissioning (2 weeks after) reminders run from this date. date: YYYY-MM-DD.',
+  description: 'Record or move a job\'s install date (the last day for a multi-day install). Use it whenever Will or Ethan says when an install is, books one, or moves one ("Sarah\'s install is Tuesday", "move Mark to the 3rd"). The stock order (lead time by brand), CES (the day after), final invoice and DNSP commissioning reminders run from this date. date: YYYY-MM-DD.',
   input_schema: { type: 'object', properties: { customer: { type: 'string' }, date: { type: 'string' } }, required: ['customer', 'date'] },
   async run({ customer, date }) {
     const day = parseDay(date); if (!day) throw new Error('Give the date as YYYY-MM-DD');
@@ -1495,6 +1506,27 @@ tool({
     await syncPreApprovals(d).catch((e) => console.log('DNSP pre-approval due date', e.message));   // due 7 days before the install
     await saveJobs(d);
     return { saved: { customer: j.name, install_date: j.installDate, previous: j.previousDate }, note: j.unsigned ? 'No signed job by that name yet; the date is saved and the reminders will still run.' : undefined };
+  }
+});
+
+tool({
+  name: 'job_update', group: 'core',
+  description: 'Record a signed job\'s money and compliance dates or its signing ticks, when Will or Ethan says so ("Sarah paid her deposit", "invoice sent to Mark today", "Kirk has paid", "STCs lodged for Jo", "Sam needs finance"). Dates: YYYY-MM-DD, "today", or "" to clear. deposit_received (the Order stock reminder says "deposit not yet received" until it is set; with a deposit in, stock can be ordered), invoice_sent (payment is chased 7 days later if not paid), invoice_paid, stcs_lodged, commissioned. A job only moves to Completed Jobs once invoice_paid, stcs_lodged and commissioned are all set. rebate_needed / finance_needed: true adds a to-do for Will (Solar Victoria rebate application / finance). This only updates Eltra\'s own job record, nothing outside Eltra.',
+  input_schema: { type: 'object', properties: {
+    customer: { type: 'string' },
+    deposit_received: { type: 'string' }, invoice_sent: { type: 'string' }, invoice_paid: { type: 'string' }, stcs_lodged: { type: 'string' }, commissioned: { type: 'string' },
+    rebate_needed: { type: 'boolean' }, finance_needed: { type: 'boolean' }
+  }, required: ['customer'] },
+  async run(i) {
+    const d = await loadJobs(), j = findJob(d, i.customer);
+    if (!j) throw new Error('No open job for ' + i.customer + '. Check the name with jobs_list.');
+    const changed = updateJobFields(j, i);
+    await saveJobs(d);
+    const todos = await jobTickTodos(j, changed).catch((e) => { console.log('job tick to-dos', e.message); return []; });
+    const out = { customer: j.name, changed };
+    for (const [k, f] of Object.entries(JOB_DATES)) out[k] = j[f] || 'not yet';
+    for (const [k, f] of Object.entries(JOB_TICKS)) out[k] = !!j[f];
+    return { saved: out, todos_added: todos.length ? todos.map((t) => t.text) : undefined, still_needed_to_complete: jobMissing(j) };
   }
 });
 

@@ -171,7 +171,7 @@ export async function jobFolderReport(d) {
     location[j.id] = w;
     if (w === 'Completed Jobs' && !j.folderDone) note(j, { folderDone: now });   // moved there by hand
   }
-  const untracked = active.filter((f) => !taken.has(f.id)).sort((a, b) => a.name.localeCompare(b.name)).map((f) => ({ name: f.name, link: folderUrl(f.id) }));
+  const untracked = active.filter((f) => !taken.has(f.id)).sort((a, b) => a.name.localeCompare(b.name)).map((f) => ({ id: f.id, name: f.name, link: folderUrl(f.id) }));
   return { location, untracked, updates };
 }
 

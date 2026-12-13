@@ -2,7 +2,7 @@
 // Ethan ticking "Book the install date" (dashboard asks for it), from anyone telling Eltra, or from an "Install – name"
 // event in Will's or Ethan's calendar. The after-sale reminders (stock, CES, commissioning) run from this record.
 import { store, melbToday } from './util.mjs';
-import { loadTodos, updateTodo } from './todos.mjs';
+import { loadTodos, updateTodo, addTodo } from './todos.mjs';
 import crypto from 'node:crypto';
 
 const KEY = 'jobs';
@@ -85,4 +85,130 @@ export async function syncPreApprovals(d, todos) {
     j.dnspFor = j.installDate;
   }
   return changed;
+}
+
+// ---- Cash and compliance dates (process audit, Will asked for this) ----
+// Each job keeps the day each money and compliance step happened (YYYY-MM-DD, '' when not yet):
+//   depositReceived, invoiceSent, invoicePaid, stcsLodged, commissioned
+// Set from the Signed jobs panel, the job_update tool, or by Eltra when the matching to-do is ticked off.
+// rebateNeeded / financeNeeded are the two checkboxes set at signing (each adds a to-do for Will).
+export const JOB_DATES = { deposit_received: 'depositReceived', invoice_sent: 'invoiceSent', invoice_paid: 'invoicePaid', stcs_lodged: 'stcsLodged', commissioned: 'commissioned' };
+export const JOB_TICKS = { rebate_needed: 'rebateNeeded', finance_needed: 'financeNeeded' };
+// apply { deposit_received: '25/11' | '' | 'today', …, rebate_needed: true } to a job. → list of what changed (for the reply)
+export function updateJobFields(j, patch) {
+  const changed = [];
+  for (const [k, f] of Object.entries(JOB_DATES)) {
+    if (patch[k] === undefined || patch[k] === null) continue;
+    const raw = String(patch[k]).trim();
+    const v = !raw || /^(none|clear|no|not yet|-)$/i.test(raw) ? '' : /^(today|now|yes|done)$/i.test(raw) ? melbToday(0) : parseDay(raw);
+    if (v === null) throw new Error('I couldn’t read the ' + k.replace(/_/g, ' ') + ' date. Try 25/11 or 2026-11-25.');
+    if ((j[f] || '') !== v) { if (v) j[f] = v; else delete j[f]; changed.push(k); }
+  }
+  for (const [k, f] of Object.entries(JOB_TICKS)) {
+    if (patch[k] === undefined || patch[k] === null) continue;
+    const v = patch[k] === true || /^(1|true|yes|on)$/i.test(String(patch[k]));
+    if (!!j[f] !== v) { j[f] = v; changed.push(k); }
+  }
+  if (changed.length) j.editedAt = new Date().toISOString();
+  return changed;
+}
+// A job is finished (its folder can move to Completed Jobs) only once the invoice is paid, the STCs are lodged and the
+// DNSP commissioning is done.
+export const jobComplete = (j) => !!(j.invoicePaid && j.stcsLodged && j.commissioned);
+// what is still missing before a job is complete, in plain words
+export const jobMissing = (j) => [!j.invoicePaid && 'invoice paid', !j.stcsLodged && 'STCs lodged', !j.commissioned && 'commissioning done'].filter(Boolean);
+
+// ---- Stock lead times per brand (Settings) ----
+// days before the install that stock should be ordered, by battery/inverter brand found in the job's kit
+export const LEAD_BRANDS = ['Sigenergy', 'Anker', 'AlphaESS'];
+export const DEFAULT_LEAD = 7;
+export function leadDaysFor(kit, leads) {
+  const k = String(kit || '').toLowerCase().replace(/\s+/g, '');
+  let best = 0;
+  for (const b of LEAD_BRANDS) if (k.includes(b.toLowerCase().replace(/\s+/g, '')) || (b === 'AlphaESS' && k.includes('alpha'))) best = Math.max(best, +((leads || {})[b]) || 0);
+  return best || +((leads || {}).Other) || DEFAULT_LEAD;
+}
+
+// ---- One job per customer (Day 1 / Day 2 installs, calendar-only installs) ----
+// the customer's name without "Install", "(Day 2)", kit words etc. ("Kirk Donaldson Install (Day 2)" → "Kirk Donaldson")
+export function cleanJobName(n) {
+  const t = String(n || '').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\bday\s*\d+(\s*(of|\/)\s*\d+)?\b/gi, ' ').replace(/\binstall(ation)?s?\b/gi, ' ')
+    .replace(/^\s*hold\b/i, ' ').replace(/[-–—:|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return t || String(n || '').trim();
+}
+// Merge open jobs that are the same customer once "Install", "(Day 1)" etc. are taken off. The job with a Pylon project
+// (else the oldest) is kept: it takes the last install day as installDate (first day as installStart), any dates and
+// folder the others had, and the others are dropped. Also drops the "Bob Smith" test job. → list of what was merged.
+export function mergeDuplicateJobs(d) {
+  const out = [];
+  const before = d.list.length, removedTest = d.list.filter((j) => normName(j.name) === 'bob smith').map((j) => j.id);
+  d.list = d.list.filter((j) => normName(j.name) !== 'bob smith');
+  if (d.list.length !== before) out.push('removed the Bob Smith test job');
+  const groups = new Map();
+  for (const j of d.list) {
+    if (j.closed) continue;
+    const k = normName(cleanJobName(j.name)); if (!k) continue;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(j);
+  }
+  const drop = new Set();
+  for (const [, list] of groups) {
+    // two different Pylon projects (e.g. a customer back a year later for a battery) are two jobs: never merged
+    if (new Set(list.map((j) => j.projectId).filter(Boolean)).size > 1) continue;
+    if (list.length < 2) {
+      const j = list[0], clean = cleanJobName(j.name);
+      if (clean !== j.name && !j.projectId) { out.push('renamed "' + j.name + '" to ' + clean); j.name = clean; }
+      continue;
+    }
+    const keep = list.find((j) => j.projectId && !j.unsigned) || list.find((j) => j.projectId) || list.slice().sort((a, b) => String(a.signedAt || '').localeCompare(String(b.signedAt || '')))[0];
+    const days = list.map((j) => j.installDate).filter(Boolean).sort();
+    for (const j of list) {
+      if (j === keep) continue;
+      for (const f of [...Object.values(JOB_DATES), 'kit', 'projectId', 'folderId', 'folderUrl', 'folderFrom', 'folderDone', 'commTodoId', 'cesAt', 'cesNumber']) if (!keep[f] && j[f]) keep[f] = j[f];
+      for (const f of Object.values(JOB_TICKS)) if (j[f]) keep[f] = true;
+      keep.flags = { ...(j.flags || {}), ...(keep.flags || {}) };
+      drop.add(j);
+    }
+    if (days.length) {
+      const last = days[days.length - 1];
+      if (keep.installDate !== last) { if (keep.installDate) keep.previousDate = keep.installDate; keep.installDate = last; }
+      if (days[0] !== last) keep.installStart = days[0];
+    }
+    if (!keep.projectId) keep.name = cleanJobName(keep.name);
+    out.push('merged ' + list.length + ' jobs into ' + keep.name);
+  }
+  if (drop.size) d.list = d.list.filter((j) => !drop.has(j));
+  d.removed = new Set([...(d.removed || []), ...[...drop].map((j) => j.id), ...removedTest]);
+  return out;
+}
+
+// Before a long background run saves the jobs, pick up what changed meanwhile: dates or ticks edited in the dashboard
+// or by a tool (newer editedAt), and a CES noted by the CES scan. Jobs added meanwhile are kept too.
+export async function mergeFreshJobs(d) {
+  const fresh = await loadJobs().catch(() => null); if (!fresh) return;
+  for (const f of fresh.list) {
+    const j = d.list.find((x) => x.id === f.id);
+    if (!j) { if (!d.removed || !d.removed.has(f.id)) d.list.push(f); continue; }
+    if (f.editedAt && (!j.editedAt || f.editedAt > j.editedAt)) {
+      for (const k of [...Object.values(JOB_DATES), ...Object.values(JOB_TICKS)]) { if (f[k]) j[k] = f[k]; else delete j[k]; }
+      j.editedAt = f.editedAt;
+    }
+    if (f.cesAt && !j.cesAt) { j.cesAt = f.cesAt; if (f.cesNumber) j.cesNumber = f.cesNumber; }
+  }
+}
+
+// The two signing ticks (Will asked for this): ticking "Solar Victoria rebate needed" or "Finance needed" on a job adds a
+// to-do for Will, once per customer (an existing one, open or ticked, is kept). → the to-dos added
+export async function jobTickTodos(j, changed) {
+  const want = [];
+  if (changed.includes('rebate_needed') && j.rebateNeeded) want.push({ re: /solar\s*vic/i, section: 'Grid & Compliance - Solar Vic', text: 'Lodge the Solar Victoria rebate application for ' + j.name, kind: 'rebate' });
+  if (changed.includes('finance_needed') && j.financeNeeded) want.push({ re: /\bfinance\b/i, section: 'Admin', text: 'Set up finance for ' + j.name, kind: 'finance' });
+  if (!want.length) return [];
+  const items = (await loadTodos()).items, low = normName(j.name), out = [];
+  const about = (t) => normName(String(t.ref || (t.meta && t.meta.customer) || '').replace(/\s*·\s*auto\s*$/i, '')) === low || (' ' + normName(t.text) + ' ').includes(' ' + low + ' ');
+  for (const w of want) {
+    if (items.some((t) => ((t.meta && t.meta.kind === w.kind) || w.re.test(t.text || '')) && about(t))) continue;
+    out.push(await addTodo({ owner: 'will', section: w.section, text: w.text, due: melbToday(1), ref: j.name + ' · auto', meta: { kind: w.kind, customer: j.name } }));
+  }
+  return out;
 }

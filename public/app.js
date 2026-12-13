@@ -79,7 +79,7 @@
   function parseEvents(list) {
     return (list || []).map(function (e) {
       var start = e.all_day ? new Date(e.start_iso + 'T00:00:00') : new Date(e.start_iso), end = e.end_iso && !e.all_day ? new Date(e.end_iso) : null;
-      return { title: e.title, start: start, end: end, allDay: e.all_day, location: e.location, who: e.customer, sale: e.sales_visit, link: e.link };
+      return { title: e.title, start: start, end: end, allDay: e.all_day, location: e.location, who: e.customer, sale: e.sales_visit, link: e.link, attending: e.attending || '' };
     }).sort(function (a, b) { return a.start - b.start; });
   }
   function setRing(text, label, frac) { $('ring').textContent = text; $('ringLbl').textContent = label; $('arc').setAttribute('stroke-dasharray', (Math.max(0, Math.min(1, frac)) * RING).toFixed(1) + ' ' + RING.toFixed(1)); }
@@ -129,7 +129,7 @@
         var d = [];
         if (e.location) d.push('<a href="' + mapsLink(e.location) + '" target="_blank" rel="noopener">' + esc(shortAddr(e.location)) + '</a>');
         if (e.who && e.who.phone) d.push('<span>' + phone(e.who.phone) + '</span>');
-        h += '<div class="ev' + (past ? ' past' : '') + (live ? ' now' : e.sale ? ' sale' : '') + '"><time>' + (e.allDay ? 'All day' : esc(fmt(e.start, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))) + (!e.allDay && e.end ? '<small>' + Math.round((e.end - e.start) / 60000) + ' min</small>' : '') + '</time><div><div class="t"><a href="' + esc(e.link) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' + (e.sale ? '<span class="tag sale">Sales</span>' : '') + (e.sale && !past ? '<button type="button" class="evprep" data-prepev="' + events.indexOf(e) + '">Prep</button>' : '') + '</div>' + (d.length ? '<div class="d">' + d.join('') + '</div>' : '') + '</div></div>';
+        h += '<div class="ev' + (past ? ' past' : '') + (live ? ' now' : e.sale ? ' sale' : '') + '"><time>' + (e.allDay ? 'All day' : esc(fmt(e.start, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))) + (!e.allDay && e.end ? '<small>' + Math.round((e.end - e.start) / 60000) + ' min</small>' : '') + '</time><div><div class="t"><a href="' + esc(e.link) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' + (e.sale ? '<span class="tag sale">Sales</span>' : '') + (e.sale && e.attending ? ' <span class="with">with ' + esc(e.attending) + '</span>' : '') + (e.sale && !past ? '<button type="button" class="evprep" data-prepev="' + events.indexOf(e) + '">Prep</button>' : '') + '</div>' + (d.length ? '<div class="d">' + d.join('') + '</div>' : '') + '</div></div>';
       });
       return h + '</div>';
     });
@@ -176,7 +176,7 @@
   var todayTimer = null;
   function loadToday() {
     clearTimeout(todayTimer); todayTimer = setTimeout(loadToday, 3 * 60000);
-    loadTodos(); loadContent(); loadImprove(); loadWebhookLog();
+    loadTodos(); loadContent(); loadImprove(); loadWebhookLog(); loadSignedJobs();
     return api('today').then(function (d) { D = d; renderAll(); }).catch(function (e) { $('cal').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; });
   }
   document.addEventListener('click', function (e) {
@@ -189,7 +189,7 @@
   var CHAT = 'eltra-hud-chat-v1';
   var chat = load(CHAT, null) || { messages: [], approvals: null, results: {}, decided: {} };
   var busy = false, lastError = null, steps = 0, aborted = false;
-  var LABELS = { ghl_list_pipelines: 'Checking GoHighLevel pipelines', ghl_search_contacts: 'Searching GoHighLevel', ghl_get_contact: 'Reading GoHighLevel contact', ghl_search_opportunities: 'Checking GoHighLevel leads', ghl_get_opportunity: 'Reading GoHighLevel opportunity', ghl_create_opportunity: 'Creating GoHighLevel opportunity', ghl_move_opportunity_stage: 'Moving GoHighLevel stage', gmail_search: 'Searching email', gmail_read: 'Reading email', gmail_create_draft: 'Drafting email', gmail_send_draft: 'Sending email', gmail_send: 'Sending email', gmail_archive: 'Archiving email', gmail_save_attachments: 'Saving attachments', calendar_events: 'Checking calendar', calendar_create_event: 'Adding to calendar', calendar_update_event: 'Updating calendar', calendar_delete_event: 'Removing from calendar', drive_search: 'Searching Drive', sheets_read: 'Reading sheet', sheets_write: 'Updating pricing sheet', sheets_create: 'Creating sheet', sheets_write_new: 'Filling in the sheet', pylon_find_projects: 'Checking Pylon', pylon_project: 'Opening Pylon project', pylon_create_project: 'Setting up Pylon project', pylon_new_project_link: 'Making Pylon link', pylon_webhook_log: 'Checking the Pylon webhook log', drive_read_file: 'Reading file', todo_list: 'Checking to-dos', todo_add: 'Adding to-do', todo_update: 'Updating to-do', dnsp_task_pack: 'Preparing the DNSP task', read_document: 'Reading document', instagram_skill: 'Loading Instagram guide', instagram_humanize: 'Polishing the post', instagram_voice: 'Checking our Instagram voice', instagram_hooks: 'Scoring hooks', instagram_beats: 'Timing the script', instagram_swipe: 'Ranking what works', instagram_carousel: 'Making carousel slides', brand_wallpaper: 'Making wallpaper', instagram_post: 'Posting to Instagram', instagram_finish_post: 'Finishing the post', instagram_insights: 'Checking Instagram numbers', instagram_comments: 'Reading comments', instagram_reply: 'Replying on Instagram', instagram_hide_comment: 'Hiding comment', instagram_research: 'Researching accounts', instagram_research_in_browser: 'Preparing the research task', content_schedule: 'Checking the schedule', content_edit: 'Updating the schedule', suggest_improvement: 'Noting an improvement', jobs_list: 'Checking jobs', learn_rule: 'Learning a rule', learned_rules: 'Checking what I’ve learned', unlearn_rule: 'Forgetting a rule', job_install_date: 'Saving the install date', install_date_check: 'Looking up the customer', install_check_send_email: 'Emailing the customer', install_check_send_sms: 'Texting the customer', install_check_update: 'Updating the install check', drive_list_folder: 'Opening folder', drive_move: 'Moving files', drive_create_folder: 'Creating folder', drive_rename: 'Renaming', ghl_pipelines: 'Checking pipeline', ghl_search_opportunities: 'Looking up leads', ghl_search_contacts: 'Looking up contacts', ghl_move_opportunity: 'Updating lead', ghl_add_note: 'Adding note', ghl_add_task: 'Adding task', sm8_jobs: 'Looking up jobs', sm8_schedule: 'Checking schedule', sm8_add_job_note: 'Adding job note', sm8_create_job: 'Creating job' };
+  var LABELS = { ghl_list_pipelines: 'Checking GoHighLevel pipelines', ghl_search_contacts: 'Searching GoHighLevel', ghl_get_contact: 'Reading GoHighLevel contact', ghl_search_opportunities: 'Checking GoHighLevel leads', ghl_get_opportunity: 'Reading GoHighLevel opportunity', ghl_create_opportunity: 'Creating GoHighLevel opportunity', ghl_move_opportunity_stage: 'Moving GoHighLevel stage', gmail_search: 'Searching email', gmail_read: 'Reading email', gmail_create_draft: 'Drafting email', gmail_send_draft: 'Sending email', gmail_send: 'Sending email', gmail_archive: 'Archiving email', gmail_save_attachments: 'Saving attachments', calendar_events: 'Checking calendar', calendar_create_event: 'Adding to calendar', calendar_update_event: 'Updating calendar', calendar_delete_event: 'Removing from calendar', drive_search: 'Searching Drive', sheets_read: 'Reading sheet', sheets_write: 'Updating pricing sheet', sheets_create: 'Creating sheet', sheets_write_new: 'Filling in the sheet', pylon_find_projects: 'Checking Pylon', pylon_project: 'Opening Pylon project', pylon_create_project: 'Setting up Pylon project', pylon_new_project_link: 'Making Pylon link', pylon_webhook_log: 'Checking the Pylon webhook log', drive_read_file: 'Reading file', todo_list: 'Checking to-dos', todo_add: 'Adding to-do', todo_update: 'Updating to-do', dnsp_task_pack: 'Preparing the DNSP task', read_document: 'Reading document', instagram_skill: 'Loading Instagram guide', instagram_humanize: 'Polishing the post', instagram_voice: 'Checking our Instagram voice', instagram_hooks: 'Scoring hooks', instagram_beats: 'Timing the script', instagram_swipe: 'Ranking what works', instagram_carousel: 'Making carousel slides', brand_wallpaper: 'Making wallpaper', instagram_post: 'Posting to Instagram', instagram_finish_post: 'Finishing the post', instagram_insights: 'Checking Instagram numbers', instagram_comments: 'Reading comments', instagram_reply: 'Replying on Instagram', instagram_hide_comment: 'Hiding comment', instagram_research: 'Researching accounts', instagram_research_in_browser: 'Preparing the research task', content_schedule: 'Checking the schedule', content_edit: 'Updating the schedule', suggest_improvement: 'Noting an improvement', jobs_list: 'Checking jobs', learn_rule: 'Learning a rule', learned_rules: 'Checking what I’ve learned', unlearn_rule: 'Forgetting a rule', job_install_date: 'Saving the install date', job_update: 'Updating the job', install_date_check: 'Looking up the customer', install_check_send_email: 'Emailing the customer', install_check_send_sms: 'Texting the customer', install_check_update: 'Updating the install check', drive_list_folder: 'Opening folder', drive_move: 'Moving files', drive_create_folder: 'Creating folder', drive_rename: 'Renaming', ghl_pipelines: 'Checking pipeline', ghl_search_opportunities: 'Looking up leads', ghl_search_contacts: 'Looking up contacts', ghl_move_opportunity: 'Updating lead', ghl_add_note: 'Adding note', ghl_add_task: 'Adding task', sm8_jobs: 'Looking up jobs', sm8_schedule: 'Checking schedule', sm8_add_job_note: 'Adding job note', sm8_create_job: 'Creating job' };
   function persist() { save(CHAT, chat); }
   function md(t) {
     var out = '', inList = false;
@@ -1119,6 +1119,14 @@
   // ================= DNSP portal links (Settings) =================
   function loadPortals() {
     return api('prefs').then(function (p) {
+      var lb = $('leadList'); lb.textContent = '';
+      Object.keys(p.leadTimes || {}).forEach(function (n) {
+        var l = document.createElement('label'); l.textContent = n + ' (days before the install)';
+        var i = document.createElement('input'); i.type = 'number'; i.min = '1'; i.max = '120'; i.value = p.leadTimes[n]; i.dataset.lead = n;
+        i.style.cssText = 'font:inherit; font-size:15px; border:1px solid var(--line); border-radius:8px; padding:7px; max-width:120px';
+        l.appendChild(i); lb.appendChild(l);
+      });
+      $('serviceArea').value = p.serviceArea || '';
       var box = $('portalList'); box.textContent = '';
       Object.keys(p.portals || {}).forEach(function (n) {
         var l = document.createElement('label'); l.textContent = n;
@@ -1132,6 +1140,45 @@
     $('portalMsg').textContent = 'Saving…';
     api('prefs', { method: 'POST', body: { portals: portals } }).then(function () { $('portalMsg').textContent = 'Saved'; loadPortals(); }).catch(function (e) { $('portalMsg').textContent = e.message; });
   };
+
+  $('saveJobPrefs').onclick = function () {
+    var leadTimes = {}; document.querySelectorAll('#leadList [data-lead]').forEach(function (i) { leadTimes[i.dataset.lead] = +i.value; });
+    $('jobPrefsMsg').textContent = 'Saving…';
+    api('prefs', { method: 'POST', body: { leadTimes: leadTimes, serviceArea: $('serviceArea').value } }).then(function () { $('jobPrefsMsg').textContent = 'Saved'; loadPortals(); }).catch(function (e) { $('jobPrefsMsg').textContent = e.message; });
+  };
+
+  // ================= Signed jobs (process audit): deposit, invoice and compliance dates =================
+  var SJ_FIELDS = [['depositReceived', 'deposit_received', 'Deposit received'], ['invoiceSent', 'invoice_sent', 'Final invoice sent'], ['invoicePaid', 'invoice_paid', 'Invoice paid'], ['stcsLodged', 'stcs_lodged', 'STCs lodged'], ['commissioned', 'commissioned', 'Commissioned']];
+  var SJ_TICKS = [['rebateNeeded', 'rebate_needed', 'Solar Victoria rebate needed'], ['financeNeeded', 'finance_needed', 'Finance needed']];
+  var sjobs = [];
+  function sjDay(d) { return d ? new Date(d + 'T12:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) : ''; }
+  function renderSignedJobs() {
+    var box = $('sjobs');
+    panelCount('sjH', sjobs.length);
+    if (!sjobs.length) { box.innerHTML = '<p class="note">No signed jobs yet. They appear here once a proposal is signed in Pylon.</p>'; return; }
+    box.innerHTML = '<ul class="sj">' + sjobs.map(function (j) {
+      var inst = j.installDate ? 'Install ' + (j.installStart && j.installStart !== j.installDate ? sjDay(j.installStart) + ' – ' : '') + sjDay(j.installDate) : 'Install date not set';
+      return '<li data-job="' + esc(j.id) + '"><div class="r1"><span>' + esc(j.name) + '</span><small>' + esc(inst) + (j.cesAt ? ' · CES in ' + esc(sjDay(j.cesAt)) : '') + (j.folderUrl ? ' · <a href="' + esc(j.folderUrl) + '" target="_blank" rel="noopener">Folder</a>' : '') + '</small></div>' +
+        (j.kit ? '<div class="kit">' + esc(j.kit) + '</div>' : '') +
+        '<div class="f">' + SJ_FIELDS.map(function (f) { return '<label>' + esc(f[2]) + '<input type="date"' + (j[f[0]] ? ' class="set"' : '') + ' data-f="' + f[1] + '" value="' + esc(j[f[0]] || '') + '" aria-label="' + esc(f[2] + ' for ' + j.name) + '"></label>'; }).join('') + '</div>' +
+        '<div class="ticks">' + SJ_TICKS.map(function (f) { return '<label><input type="checkbox" data-t="' + f[1] + '"' + (j[f[0]] ? ' checked' : '') + '> ' + esc(f[2]) + '</label>'; }).join('') + '</div>' +
+        '<div class="wait' + (j.missing && j.missing.length ? '' : ' ok') + '">' + (j.missing && j.missing.length ? 'Before Completed Jobs: ' + esc(j.missing.join(', ')) : 'Complete: the folder moves to Completed Jobs') + '</div></li>';
+    }).join('') + '</ul>';
+  }
+  function loadSignedJobs() { return api('jobs?all=1').then(function (d) { sjobs = d.jobs || []; renderSignedJobs(); }).catch(function (e) { $('sjobs').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; }); }
+  $('sjobs').addEventListener('change', function (e) {
+    var el = e.target, li = el.closest('[data-job]'); if (!li) return;
+    var body = { action: 'update', id: li.dataset.job };
+    if (el.dataset.f) body[el.dataset.f] = el.value || '';
+    else if (el.dataset.t) body[el.dataset.t] = el.checked;
+    else return;
+    el.disabled = true;
+    api('jobs', { method: 'POST', body: body }).then(function (r) {
+      sjobs = sjobs.map(function (j) { return j.id === r.job.id ? r.job : j; }); renderSignedJobs();
+      $('vHint').textContent = 'Saved for ' + r.job.name + (r.added && r.added.length ? '. To-do added: ' + r.added.join('; ') : '') + '.';
+      if (r.added && r.added.length) loadTodos();
+    }).catch(function (err) { el.disabled = false; alert(err.message); loadSignedJobs(); });
+  });
 
   // ================= visit prep and log-out setting =================
   function prepVisit(ev) {
@@ -1605,7 +1652,7 @@
       li.innerHTML = '<input type="checkbox"' + (it.done ? ' checked' : '') + ' aria-label="Done: ' + esc(it.text) + '">' +
         '<span class="tt" role="button" tabindex="0" title="' + (it.note ? 'Edit or clear the note' : 'Add a note') + '" aria-label="' + (urg ? URG[urg].label + ': ' : '') + esc(it.text) + (it.note ? '. Note: ' + esc(it.note) + '. Edit note' : '. Add a note') + '">' + esc(it.text) + '<small>' + (tag && it.section ? '<span class="ttag">' + esc(it.section) + '</span>' : '') + [it.ref, it.owner && OWNER[it.owner] ? 'for ' + OWNER[it.owner] : ''].filter(Boolean).map(esc).join(' · ') + '</small>' +
         (it.note ? '<small class="tnote"><span aria-hidden="true">📝</span> ' + esc(it.note) + '</small>' : '') + '</span>' +
-        '<span class="due ' + (due && !it.done ? due.cls : '') + '">' + (it.meta && it.meta.kind === 'followup' && !it.done ? '<button type="button" class="tdraft" data-draft>Write email</button> ' : '') + pylonBtn(it) + (due ? esc(due.txt) : '') + '</span>' +
+        '<span class="due ' + (due && !it.done ? due.cls : '') + '">' + (it.meta && it.meta.kind === 'followup' && !it.done ? '<button type="button" class="tdraft" data-draft>Write email</button> ' : '') + pylonBtn(it) + auditBtn(it) + (due ? esc(due.txt) : '') + '</span>' +
         '<button type="button" class="x" aria-label="Delete: ' + esc(it.text) + '">×</button>';
       li.querySelector('input').onchange = function (ev) {
         var cb = ev.target, m = cb.checked && /^Book the install date with (.+?)(\s*\(|$)/i.exec(it.text);
@@ -1633,6 +1680,8 @@
         openDrawer('chat');
         ask('Write follow-up email ' + m.stage + ' of ' + m.of + ' for ' + m.customer + (m.email ? ' (' + m.email + ')' : '') + ' about their proposal (Pylon project ' + m.projectId + ', sent about ' + m.sentDays + ' days ago). This one should be ' + m.brief + '. Look up the proposal for the system and price, keep it short and friendly, and send it with gmail_send so I can check it and approve it once (don\'t make a Gmail draft).' + (m.email ? '' : ' There is no email address in Pylon for them, so ask me for it.'));
       };
+      var abtn = li.querySelector('[data-audit]');
+      if (abtn) abtn.onclick = function () { auditAction(it, abtn.dataset.audit); };
       var pbtn = li.querySelector('[data-pylon]');
       if (pbtn) pbtn.onclick = function () { pylonCreate(it); };
       list.appendChild(li);
@@ -1691,6 +1740,25 @@
     return d;
   }
   var pylonAddrText = function (d) { return [d.street, d.suburb, d.state, d.postcode].filter(Boolean).join(', '); };
+  // Process audit buttons: "Propose date" on Book the install date to-dos (runs install_date_check through Eltra, so the
+  // email and text still each show an Approve card) and "Commissioning task" on DNSP commissioning to-dos (dnsp_task_pack).
+  var BOOK_RE = /^Book the install date with (.+?)(\s*\(|$)/i;
+  function auditBtn(it) {
+    if (it.done) return '';
+    if (BOOK_RE.test(it.text || '')) return '<button type="button" class="tdraft" data-audit="propose" title="Find a free day and ask the customer if it suits">Propose date</button> ';
+    if ((it.meta && it.meta.kind === 'commissioning') || /dnsp commissioning notice/i.test(it.text || '')) return '<button type="button" class="tdraft" data-audit="comm" title="The Claude in Chrome instruction with Copy and Open portal buttons">Commissioning task</button> ';
+    return '';
+  }
+  function auditAction(it, kind) {
+    openDrawer('chat');
+    if (kind === 'propose') {
+      var who = BOOK_RE.exec(it.text)[1].trim();
+      ask('Propose an install date for ' + who + ': look at the calendars and Eltra’s jobs for the first free day in the next three weeks (no clashes or other install HOLDs, allowing two days if the kit needs it), tell me which day you picked, then run install_date_check for that day and send the email (and text if set up) so I can approve them.');
+      return;
+    }
+    var m = it.meta || {}, cust = m.customer || String(it.text).replace(/^.*commissioning notice for\s*/i, '').replace(/\s*\(.*$/, '');
+    ask('Prepare the DNSP commissioning task for ' + cust + (m.projectId ? ' (Pylon project ' + m.projectId + ')' : '') + (m.installDate ? ', installed ' + m.installDate : '') + (m.cesNumber ? ', CES number ' + m.cesNumber : '') + '. Find their bill and CES in their Drive folder for anything missing, then run dnsp_task_pack with task commissioning so I get the Copy and Open portal buttons.');
+  }
   function pylonBtn(it) {
     if (!isProposalTodo(it)) return '';
     if (PYLON_BUSY[it.id]) return '<button type="button" class="tdraft" disabled>' + esc(PYLON_BUSY[it.id]) + '</button> ';
