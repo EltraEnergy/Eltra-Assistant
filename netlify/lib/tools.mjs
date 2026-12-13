@@ -500,7 +500,7 @@ async function findSheet(which) {
 }
 tool({
   name: 'sheets_read', group: 'google',
-  description: 'Read a Google Sheet. Eltra’s price list is the "System Pricing" sheet (pass sheet "pricing"). Its tabs: "Solar Only Single Phase", "Solar Only Three Phase", "Battery Only Single Phase", "Battery Only Three Phase" (cost build-up: inverter, panels or modules, labour, accessories, totals ex and incl GST, before rebates), "Rebates" (STC price) and "App feed" (what the quote app uses: final prices incl GST before rebates, settings, extras). Without a range it lists the tabs and returns the first part of the first tab; with a range (e.g. "\'Battery Only Single Phase\'!A1:J20" or just a tab name) it returns those cells. Read-only: to change a cost in the System Pricing sheet use sheets_write.',
+  description: 'Read a Google Sheet. Eltra’s price list is the "System Pricing" sheet (pass sheet "pricing"). Its tabs: "Solar Only Single Phase", "Solar Only Three Phase", "Battery Only Single Phase", "Battery Only Three Phase" (cost build-up: inverter, panels or modules, labour, accessories, totals ex and incl GST, before rebates), "Rebates" (STC price) and "App feed" (what the quote app uses: final prices incl GST before rebates, settings, extras). Without a range it lists the tabs and returns the first part of the first tab; with a range (e.g. "\'Battery Only Single Phase\'!A1:J20" or just a tab name) it returns those cells. Also reads sheets Eltra made with sheets_create (pass the sheet id). Read-only: to change a cost in the System Pricing sheet use sheets_write; to fill in a sheet Eltra made use sheets_write_new.',
   input_schema: { type: 'object', properties: { sheet: { type: 'string', description: 'Sheet name, link or id. "pricing" for the System Pricing sheet.' }, range: { type: 'string', description: 'A1 range or tab name' } }, required: ['sheet'] },
   async run({ sheet, range }) {
     const id = await findSheet(sheet);
@@ -571,6 +571,131 @@ tool({
     const read = (r) => g(SHEETS + '/' + PRICING_ID + '/values/' + encodeURIComponent(r) + '?valueRenderOption=FORMATTED_VALUE').then((v) => ({ range: v.range, rows: (v.values || []).filter((row) => row.some((c) => String(c).trim() !== '')).slice(0, 200) })).catch((e) => ({ range: r, error: e.message }));
     const [changed, feed] = await Promise.all([read(tabRef(p.tab) + '!A' + p.r1 + ':Z' + p.r2), read("'App feed'!A1:Z200")]);
     return { updated: true, cells_updated: w.updatedCells || p.cells.length, changes: p.cells.map((c) => ({ cell: c.cell, was: c.old, now: c.new })), changed_rows: changed, app_feed: feed, note: 'Check the totals incl GST in these rows and the App feed tab, and tell Will what changed.' };
+  }
+});
+// New sheets Eltra makes herself (e.g. a hire viability model). sheets_write_new only ever writes to sheets listed here,
+// per person, and never to the System Pricing sheet. Existing sheets can't be added to the list.
+const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+const madeKey = () => 'sheets-made:' + currentUser();
+const loadMade = () => blobStore().get(madeKey(), { type: 'json' }).then((x) => (Array.isArray(x) ? x : [])).catch(() => []);
+const cleanTabs = (tabs) => [...new Set((Array.isArray(tabs) ? tabs : []).map((t) => String(t || '').trim().replace(/[\[\]*?:\/\\]/g, '').slice(0, 90)).filter(Boolean))].slice(0, 20);
+async function eltraBusinessFolder(create) {
+  const d = await g(DRIVE + '/files?pageSize=1&fields=files(id,name)&q=' + encodeURIComponent("trashed = false and mimeType = '" + FOLDER + "' and name = 'Eltra Business' and 'root' in parents"));
+  if (d.files && d.files.length) return d.files[0].id;
+  if (!create) return null;
+  const f = await g(DRIVE + '/files?fields=id', { method: 'POST', body: JSON.stringify({ name: 'Eltra Business', mimeType: FOLDER, parents: ['root'] }) });
+  return f.id;
+}
+tool({
+  name: 'sheets_create', group: 'google', action: true,
+  description: 'Create a new Google Sheet in Drive for Eltra to build (e.g. a hire viability or overheads model). Give a title and optionally the tab names (in order) and a parent folder id; by default it goes in the "Eltra Business" folder in My Drive (made if it isn’t there). Returns the sheet id and link. Then fill it in with sheets_write_new and check it with sheets_read.',
+  input_schema: { type: 'object', properties: { title: { type: 'string' }, tabs: { type: 'array', items: { type: 'string' }, description: 'Tab names in order, e.g. ["Inputs", "Weekly"]' }, folder_id: { type: 'string', description: 'Optional parent folder id. Default: "Eltra Business" in My Drive' } }, required: ['title'] },
+  async describe({ title, tabs, folder_id }) {
+    const t = cleanTabs(tabs);
+    let where = 'Eltra Business (My Drive)';
+    if (folder_id) where = (await names([folder_id]))[0];
+    else if (!(await eltraBusinessFolder(false))) where += ', a new folder';
+    return { title: 'Create a Google Sheet', lines: [String(title || '').trim() || '(no title)', 'Tabs: ' + (t.length ? t.join(', ') : 'Sheet1'), 'In: ' + where] };
+  },
+  async run({ title, tabs, folder_id }) {
+    const name = String(title || '').trim().slice(0, 200);
+    if (!name) throw new Error('Please give the new sheet a title. Nothing was created.');
+    const t = cleanTabs(tabs);
+    const parent = folder_id || (await eltraBusinessFolder(true));
+    const f = await g(DRIVE + '/files?supportsAllDrives=true&fields=id,name,webViewLink', { method: 'POST', body: JSON.stringify({ name, mimeType: SHEET_MIME, parents: [parent] }) });
+    const made = await loadMade();
+    made.unshift({ id: f.id, title: name, created: new Date().toISOString() });
+    await blobStore().setJSON(madeKey(), made.slice(0, 200));
+    if (t.length) {
+      const meta = await g(SHEETS + '/' + f.id + '?fields=sheets.properties(sheetId)');
+      const first = meta.sheets[0].properties.sheetId;
+      await g(SHEETS + '/' + f.id + ':batchUpdate', { method: 'POST', body: JSON.stringify({ requests: [{ updateSheetProperties: { properties: { sheetId: first, title: t[0] }, fields: 'title' } }].concat(t.slice(1).map((x) => ({ addSheet: { properties: { title: x } } }))) }) });
+    }
+    return { created: true, sheet_id: f.id, title: name, tabs: t.length ? t : ['Sheet1'], link: f.webViewLink, note: 'Fill it in with sheets_write_new (sheet: this id).' };
+  }
+});
+const MAX_NEW_CELLS = 3000;
+// "Inputs!B2:C9" / "'Weekly model'!A1" / "A1" → tab, columns and rows (end is null for a single start cell)
+function newSheetRange(range, tabs) {
+  const s = String(range || '').trim();
+  const m = s.match(/^(?:'((?:[^']|'')+)'|([^!']+))!(.+)$/);
+  const tabIn = m ? (m[1] ? m[1].replace(/''/g, "'") : m[2]).trim() : null;
+  const tab = tabIn ? tabs.find((x) => x.title.toLowerCase() === tabIn.toLowerCase()) : tabs[0];
+  if (!tab) throw new Error('There’s no tab called "' + tabIn + '" in that sheet (tabs: ' + tabs.map((x) => x.title).join(', ') + '). Nothing was changed.');
+  const c = (m ? m[3] : s).replace(/\$/g, '').match(/^([A-Za-z]{1,3})(\d{1,5})(?::([A-Za-z]{1,3})(\d{1,5}))?$/);
+  if (!c) throw new Error('"' + s + '" isn’t a range like "Inputs!A1" or "Weekly!B2:F20". Nothing was changed.');
+  const c1 = colNum(c[1]), r1 = +c[2], c2 = c[3] ? colNum(c[3]) : null, r2 = c[4] ? +c[4] : null;
+  if (r1 < 1 || (c2 && (c2 < c1 || r2 < r1))) throw new Error('"' + s + '" is back to front. Nothing was changed.');
+  return { tab: tab.title, sheetId: tab.sheetId, c1, r1, c2, r2 };
+}
+const NUM_FORMATS = { currency: { type: 'CURRENCY', pattern: '"$"#,##0.00' }, currency_whole: { type: 'CURRENCY', pattern: '"$"#,##0' }, percent: { type: 'PERCENT', pattern: '0.0%' }, number: { type: 'NUMBER', pattern: '#,##0.00' } };
+async function newSheetPlan(i) {
+  const made = await loadMade();
+  const w = String(i.sheet || '').trim(), link = w.match(/\/d\/([A-Za-z0-9_-]{20,})/);
+  const id = link ? link[1] : w;
+  const entry = made.find((x) => x.id === id) || made.find((x) => x.title.toLowerCase() === w.toLowerCase());
+  if (!entry || entry.id === PRICING_ID) throw new Error('Eltra only writes to sheets she made with sheets_create' + (made.length ? ' (' + made.slice(0, 8).map((x) => '"' + x.title + '" ' + x.id).join(', ') + ')' : ', and there aren’t any yet') + '. Existing sheets and the System Pricing sheet can’t be changed this way. Nothing was changed.');
+  const meta = await g(SHEETS + '/' + entry.id + '?fields=properties.title,sheets.properties(sheetId,title)');
+  const tabs = (meta.sheets || []).map((x) => x.properties);
+  const writes = (Array.isArray(i.writes) ? i.writes : []).map((b) => {
+    const r = newSheetRange(b.range, tabs);
+    let vals = b.values;
+    if (!Array.isArray(vals)) vals = [[vals]]; else if (!vals.some(Array.isArray)) vals = [vals];
+    vals = vals.map((row) => (Array.isArray(row) ? row : [row]).map((v) => (v === null || v === undefined ? '' : typeof v === 'number' || typeof v === 'boolean' ? v : String(v))));
+    const cols = Math.max(1, ...vals.map((row) => row.length));
+    const end = colName(r.c1 + cols - 1) + (r.r1 + vals.length - 1);
+    if (r.c2 && (r.c2 - r.c1 + 1 < cols || r.r2 - r.r1 + 1 < vals.length)) throw new Error('The values for ' + b.range + ' don’t fit in that range (' + vals.length + ' row(s) of up to ' + cols + '). Give just the top-left cell instead. Nothing was changed.');
+    return { tab: r.tab, range: tabRef(r.tab) + '!' + colName(r.c1) + r.r1 + ':' + end, values: vals, cells: vals.reduce((n, row) => n + row.length, 0), formulas: vals.reduce((n, row) => n + row.filter((v) => typeof v === 'string' && v.trim().startsWith('=')).length, 0) };
+  });
+  const formats = (Array.isArray(i.formats) ? i.formats : []).map((f) => {
+    const r = newSheetRange(f.range, tabs);
+    const nf = f.number_format ? NUM_FORMATS[f.number_format] : null;
+    if (f.number_format && !nf) throw new Error('number_format must be one of ' + Object.keys(NUM_FORMATS).join(', ') + '. Nothing was changed.');
+    if (!f.bold && !f.input && !nf) return null;
+    return { f, nf, label: tabRef(r.tab) + '!' + colName(r.c1) + r.r1 + (r.c2 ? ':' + colName(r.c2) + r.r2 : ''), grid: { sheetId: r.sheetId, startRowIndex: r.r1 - 1, endRowIndex: r.r2 || r.r1, startColumnIndex: r.c1 - 1, endColumnIndex: r.c2 || r.c1 } };
+  }).filter(Boolean);
+  if (!writes.length && !formats.length) throw new Error('Nothing to write: give writes (range + rows of values) and/or formats. Nothing was changed.');
+  const total = writes.reduce((n, b) => n + b.cells, 0);
+  if (total > MAX_NEW_CELLS) throw new Error('That’s ' + total + ' cells; please do it in parts of up to ' + MAX_NEW_CELLS + '. Nothing was changed.');
+  return { id: entry.id, title: (meta.properties && meta.properties.title) || entry.title, writes, formats, total };
+}
+tool({
+  name: 'sheets_write_new', group: 'google', action: true,
+  description: 'Write values and formulas into a sheet Eltra made with sheets_create (only those sheets: never System Pricing or any other existing sheet; for System Pricing inputs use sheets_write). "writes" is a list of blocks, each a range with the tab name (e.g. "Inputs!A1", the top-left cell is enough) and rows of values; text starting with = is entered as a formula (e.g. "=B3*B4", "=Inputs!B5", "=SUM(B2:B8)"), everything else as typed. "formats" optionally styles ranges: bold (headings and totals), input true (blue text on a pale blue fill, for cells Will changes) and number_format ("currency", "currency_whole", "percent" or "number"). Put a whole tab or model in one call where you can, so Will approves once. Afterwards it reads the tabs back so you can check the formulas worked (no #REF!, #NAME? or #DIV/0!).',
+  input_schema: {
+    type: 'object', properties: {
+      sheet: { type: 'string', description: 'Sheet id or link from sheets_create (or its exact title)' },
+      writes: { type: 'array', items: { type: 'object', properties: { range: { type: 'string', description: 'e.g. "Inputs!A1" or "Weekly!A1:F20"' }, values: { type: 'array', description: 'Rows of values, e.g. [["Item","Amount"],["Wage",1200],["Total","=SUM(B2:B2)"]]', items: { anyOf: [{ type: ['string', 'number', 'boolean', 'null'] }, { type: 'array', items: { type: ['string', 'number', 'boolean', 'null'] } }] } } }, required: ['range', 'values'] } },
+      formats: { type: 'array', items: { type: 'object', properties: { range: { type: 'string', description: 'e.g. "Inputs!B2:B12"' }, bold: { type: 'boolean' }, input: { type: 'boolean', description: 'Blue input-cell colour' }, number_format: { type: 'string', enum: Object.keys(NUM_FORMATS) } }, required: ['range'] } }
+    }, required: ['sheet']
+  },
+  async describe(i) {
+    const p = await newSheetPlan(i);
+    const lines = ['Sheet: ' + p.title].concat(p.writes.map((b) => b.range + ': ' + b.cells + ' cell' + (b.cells === 1 ? '' : 's') + (b.formulas ? ', ' + b.formulas + ' formula' + (b.formulas === 1 ? '' : 's') : '') + ' (starts "' + clip(b.values[0].filter((v) => v !== '').join(' | '), 80) + '")'));
+    p.formats.forEach((x) => lines.push('Format ' + x.label + ': ' + [x.f.bold ? 'bold' : '', x.f.input ? 'blue input' : '', x.f.number_format || ''].filter(Boolean).join(', ')));
+    return { title: 'Fill in a new sheet', lines };
+  },
+  async run(i) {
+    const p = await newSheetPlan(i);
+    let updated = 0;
+    if (p.writes.length) {
+      const w = await g(SHEETS + '/' + p.id + '/values:batchUpdate', { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: p.writes.map((b) => ({ range: b.range, majorDimension: 'ROWS', values: b.values })) }) });
+      updated = w.totalUpdatedCells || p.total;
+    }
+    if (p.formats.length) {
+      const requests = p.formats.map(({ f, nf, grid }) => {
+        const fmt = {}, fields = [];
+        if (f.bold) { fmt.textFormat = { bold: true }; fields.push('userEnteredFormat.textFormat.bold'); }
+        if (f.input) { fmt.textFormat = { ...(fmt.textFormat || {}), foregroundColor: { red: 0, green: 0, blue: 0.8 } }; fmt.backgroundColor = { red: 0.87, green: 0.92, blue: 1 }; fields.push('userEnteredFormat.textFormat.foregroundColor', 'userEnteredFormat.backgroundColor'); }
+        if (nf) { fmt.numberFormat = nf; fields.push('userEnteredFormat.numberFormat'); }
+        return { repeatCell: { range: grid, cell: { userEnteredFormat: fmt }, fields: fields.join(',') } };
+      });
+      await g(SHEETS + '/' + p.id + ':batchUpdate', { method: 'POST', body: JSON.stringify({ requests }) });
+    }
+    const tabs = [...new Set(p.writes.map((b) => b.tab))];
+    const back = await Promise.all(tabs.map((t) => g(SHEETS + '/' + p.id + '/values/' + encodeURIComponent(tabRef(t) + '!A1:Z100') + '?valueRenderOption=FORMATTED_VALUE').then((v) => ({ tab: t, rows: (v.values || []).slice(0, 100) })).catch((e) => ({ tab: t, error: e.message }))));
+    const errs = back.flatMap((b) => (b.rows || []).flatMap((row, r) => row.map((v, c) => (/^#(REF!|NAME\?|DIV\/0!|VALUE!|N\/A|ERROR!|NUM!)/.test(String(v)) ? b.tab + '!' + colName(c + 1) + (r + 1) + ' ' + v : null)).filter(Boolean)));
+    return { updated: true, sheet_id: p.id, link: 'https://docs.google.com/spreadsheets/d/' + p.id + '/edit', cells_written: updated, formats_applied: p.formats.length, read_back: back, formula_errors: errs.length ? errs.slice(0, 30) : undefined, note: errs.length ? 'Some cells show errors: fix them with another sheets_write_new.' : undefined };
   }
 });
 tool({
