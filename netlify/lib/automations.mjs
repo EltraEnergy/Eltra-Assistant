@@ -18,14 +18,31 @@
 //  • hourly, dated customer folders ("YYYY-MM-DD Name …") left loose in Customer Quotes (e.g. made automatically from a
 //    sales visit) move into Customer Quotes › Quoted Jobs; Active, Completed and Quoted Jobs themselves are left alone
 //  • every Monday morning → "Do payroll", every Saturday morning → "Do ServiceM8" (Ethan, Accounts, due that day)
+// Process audit (Will asked for this):
+//  • signed → "Confirm deposit received for <customer>" (Will, Accounts, due 2 days later); ticking it records the deposit date
+//  • last install day → "Send final invoice to <customer>" (Ethan, Accounts, due next day); ticking it records invoice_sent;
+//    7 days after invoice_sent with no invoice_paid → "Chase payment for <customer>" (Ethan)
+//  • CES to-do due the day after the last install day; 3 days after that with no signed-off CES email → "Chase inspector
+//    for signed-off CES: <customer>" (Will). The DNSP commissioning to-do comes when the signed-off CES arrives (fallback
+//    2 weeks after the install), with the commissioning details checked in Pylon (dnsp_task_pack) and noted on it
+//  • commissioning, STC or final invoice to-do 3+ days overdue → a red alert to-do for Will; "Book the install date" 3+ days
+//    overdue and "Send Pylon proposal" 48 hours after the visit turn red
+//  • stock is ordered (Ethan) when the install date is confirmed or the job is signed with its deposit in, whichever is
+//    first, using the brand's lead time from Settings; a week before the install an open stock to-do turns red (backstop)
+//  • a job's folder moves to Completed Jobs only once the invoice is paid, the STCs are lodged and commissioning is done
+//  • sales visits outside the service area (Settings) → a red to-do for Will; the bill size and booking notes go on the
+//    proposal to-do
 // Runs on a schedule (functions/automations.mjs) and whenever the dashboard loads the to-do list (at most every 15 min).
 import { store, runAs, melbToday, melbDayStart } from './util.mjs';
-import { addTodo, loadTodos, updateTodo, deleteTodo, FOLLOW_SECTION } from './todos.mjs';
-import { pylon, pylonReady, pylonProject, pylonDesign, DESIGN_FIELDS, toolByName, invitee, eventOut, bodyText, hdr } from './tools.mjs';
+import { addTodo, loadTodos, updateTodo, deleteTodo, FOLLOW_SECTION, customerOf, STC_SECTION } from './todos.mjs';
+import { pylon, pylonReady, pylonProject, pylonDesign, DESIGN_FIELDS, toolByName, invitee, eventOut, bodyText, hdr, ghl, ghlReady } from './tools.mjs';
 import { googleStatus, g, CAL, GMAIL } from './google.mjs';
 import { claudeJSON } from './claude.mjs';
 import { sendWeeklySummaries, sendTo } from './weekly.mjs';
-import { loadJobs, saveJobs, upsertJob, setInstall, findJob, normName, PRE_APPROVAL_SECTION, preApprovalText, findPreApproval, preApprovalDue, syncPreApprovals } from './jobs.mjs';
+import { loadJobs, saveJobs, upsertJob, setInstall, findJob, normName, PRE_APPROVAL_SECTION, preApprovalText, findPreApproval, preApprovalDue, syncPreApprovals,
+  mergeDuplicateJobs, mergeFreshJobs, jobComplete, jobMissing, leadDaysFor, cleanJobName } from './jobs.mjs';
+import { loadPrefs, inServiceArea } from './prefs.mjs';
+import { suburbPostcode } from './pylon-todo.mjs';
 import { watchInstallChecks, isHold } from './install-check.mjs';
 import { loadPylonEvents, pylonEventsFor } from './pylon-events.mjs';
 import { jobFolderOnSigning, jobFolderDone, jobFolderReport, tidyLooseQuoteFolders } from './jobfolders.mjs';
@@ -43,7 +60,9 @@ function signedTasks(name, design) {
   const kit = design ? [design.panels.join('; '), design.inverters.join('; '), design.batteries.join('; ')].filter(Boolean).join(' · ') : '';
   return [
     welcomeEmailTodoOn() && { section: 'Admin', text: 'Send ' + name + ' the welcome / next steps email', due: dayPlus(0), owner: 'will' },
-    { section: 'Install dates', text: 'Book the install date with ' + name, due: dayPlus(1), owner: 'ethan' }
+    { section: 'Install dates', text: 'Book the install date with ' + name, due: dayPlus(1), owner: 'ethan' },
+    { section: 'Accounts', text: depositText(name), due: dayPlus(2), owner: 'will', meta: { kind: 'deposit', customer: name },
+      note: 'Tick this once the deposit is in (Eltra saves the date on the job). If the job needs the Solar Victoria rebate or finance, tick those on the job in Signed jobs.' }
   ].filter(Boolean);   // the DNSP pre-approval is added separately (see preApprovalOnSigning); ordering stock comes a week before the install date
 }
 // DNSP pre-approval for Will as soon as a job is signed: no due date until there's an install date, then 7 days before it.
@@ -55,9 +74,16 @@ async function preApprovalOnSigning(jb, todos, today) {
   if (jb.installDate) jb.dnspFor = jb.installDate;
   return t;
 }
+const depositText = (n) => 'Confirm deposit received for ' + n;
+// the stock order to-do (Ethan): says so when the deposit isn't in yet
+const stockText = (jb, day) => 'Order stock for ' + jb.name + (day ? ' (install ' + day + ')' : '') + (jb.kit ? ': ' + jb.kit : '') + (jb.depositReceived ? '' : ' – deposit not yet received');
+// stock lead times by brand (Settings), loaded at the start of each run
+let LEADS = {};
+const stockDue = (jb, day, today) => (day ? before(day, leadDaysFor(jb.kit, LEADS), today) : today);
 const kitOf = (design) => design ? [design.panels.join('; '), design.inverters.join('; '), design.batteries.join('; ')].filter(Boolean).join(' · ') : '';
 const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
-const custOf = (summary) => String(summary || '').replace(/^\s*install(ation)?\s*[-–:]?\s*/i, '').trim() || 'the install';
+// the customer from an install event ("Install – Kirk Donaldson (Day 2)" → "Kirk Donaldson"), so Day 1 and Day 2 are one job
+const custOf = (summary) => cleanJobName(summary) || 'the install';
 // the signed job whose customer name matches the calendar event (to list the right kit)
 function kitFor(s, who) { const w = norm(who); if (!w) return ''; const k = Object.keys(s.kits || {}).find((n) => n && (w.includes(n) || n.includes(w))); return k ? s.kits[k] : ''; }
 
@@ -261,9 +287,9 @@ async function installBooked(jb, today, added) {
   else if (dnsp) { if (dnsp.due !== dnspDue) await updateTodo(dnsp.id, { due: dnspDue }); done.push('DNSP pre-approval to-do (yours) now due ' + dnspDue); }
   else { added.push(await addTodo({ owner: 'will', section: PRE_APPROVAL_SECTION, text: preApprovalText(jb.name), due: dnspDue, ref: jb.name + ' · auto' })); done.push('DNSP pre-approval to-do for you, due ' + dnspDue); }
   jb.dnspFor = day;
-  // stock order for Ethan, a week before the install (once only: the week-before reminder below then skips it)
+  // stock order for Ethan, the brand's lead time before the install (Settings; once only: the week-before reminder below then skips it)
   if (forJob(/order stock/i)) done.push('stock order to-do for Ethan was already there');
-  else { added.push(await addTodo({ owner: 'ethan', section: 'Order stock', text: 'Order stock for ' + jb.name + ' (install ' + day + ')' + (jb.kit ? ': ' + jb.kit : ''), due: before(day, 7, today), ref: jb.name + ' · auto' })); done.push('stock order to-do for Ethan'); }
+  else { const t = await addTodo({ owner: 'ethan', section: 'Order stock', text: stockText(jb, day), due: stockDue(jb, day, today), ref: jb.name + ' · auto', meta: { kind: 'stock', customer: jb.name } }); added.push(t); jb.stockTodoId = t.id; done.push('stock order to-do for Ethan, due ' + t.due); }
   jb.flags = { ...(jb.flags || {}), stock: true };
   return { name: jb.name, day, done };
 }
@@ -422,6 +448,67 @@ function proposalTodoFor(items, e, appt, day) {
     return same && (!when || daysApart(when, day) <= 7);
   }) || null;
 }
+
+// ---- Visit prep (process audit): service area, quarterly bill and booking notes for a new sales visit ----
+// Service area: the postcode in the address (else looked up from the suburb, suburb only) against the ranges in Settings.
+// Bill and notes: lines in the calendar booking that mention the bill or notes, then the booking email in Will's inbox,
+// then the GoHighLevel contact's notes once GHL is connected. Nothing is written to the calendar event; it all goes on
+// the "Send Pylon proposal" to-do. → { lines: [..], outside: '<suburb or postcode>' | '' }
+const BILL_LINE = /\bbill\b/i, NOTE_LINE = /^\s*(stuart'?s?\s*notes?|notes?|comments?|additional (info|information|details)|message|anything else[^:]*)\s*[:\-–]\s*(.+)$/i;
+function prepLines(text) {
+  const lines = plainText(text).split(/\n+/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const bill = lines.find((l) => BILL_LINE.test(l) && /\d/.test(l)) || '';
+  const notes = lines.map((l) => (l.match(NOTE_LINE) || [])[3]).filter(Boolean);
+  // "Stuart: …" lines (Stuart books the visits)
+  lines.forEach((l) => { const m = l.match(/^\s*stuart\b[^:]{0,20}:\s*(.+)$/i); if (m) notes.push(m[1]); });
+  return { bill: bill.slice(0, 160), notes: [...new Set(notes)].join(' / ').slice(0, 400) };
+}
+function addressPostcode(a) {   // the last 3xxx / 8xxx in the address, never the street number at the start
+  const t = String(a || '').trim(), all = t.match(/\b[38]\d{3}\b/g) || [], last = all[all.length - 1] || '';
+  return last && !(all.length === 1 && t.startsWith(last)) ? last : '';
+}
+function addressSuburb(a) {
+  const parts = String(a || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const cand = parts.length > 1 ? parts[1] : String(a || '').replace(STREET, '').trim();
+  return cand.replace(/\b(vic|victoria|nsw|qld|sa|wa|tas|act|nt|australia)\b/gi, '').replace(/\d+/g, '').replace(/\s+/g, ' ').trim();
+}
+async function visitPrep(e, appt, ctx) {
+  const lines = [];
+  let outside = '';
+  // 1. service area
+  const prefs = ctx.prefs || (ctx.prefs = await loadPrefs().catch(() => ({})));
+  let pc = addressPostcode(appt.address), sub = addressSuburb(appt.address);
+  if (!pc && sub && looksAddress(appt.address) && Date.now() < ctx.deadline) pc = await suburbPostcode(sub, 'Victoria').catch(() => '');
+  if (pc) { const ok = inServiceArea(pc, prefs.serviceArea); lines.push('Service area: ' + (ok ? 'inside (' + pc + ')' : 'OUTSIDE (' + [sub, pc].filter(Boolean).join(' ') + ')')); if (!ok) outside = [sub, pc].filter(Boolean).join(' '); }
+  else lines.push('Service area: couldn’t check (no postcode or suburb in the booking).');
+  // 2. bill and notes: the booking itself, then the booking email, then GoHighLevel
+  let found = prepLines(e.description);
+  if ((!found.bill || !found.notes) && ctx.gmail && (appt.email || appt.name) && ctx.searches < 6 && Date.now() < ctx.deadline) {
+    ctx.searches++;
+    const who = [appt.email && appt.email, appt.name && '"' + appt.name + '"'].filter(Boolean).join(' OR ');
+    const r = await g(GMAIL + '/messages?maxResults=2&q=' + encodeURIComponent('newer_than:21d -in:sent {' + who + '} {booking booked appointment consultation enquiry}')).catch(() => null);
+    for (const m of (r && r.messages) || []) {
+      const full = await g(GMAIL + '/messages/' + m.id + '?format=full').catch(() => null); if (!full) continue;
+      const f = prepLines(bodyText(full.payload));
+      found = { bill: found.bill || f.bill, notes: found.notes || f.notes };
+      if (found.bill && found.notes) break;
+    }
+  }
+  if (ghlReady() && (appt.email || appt.phone) && Date.now() < ctx.deadline) {
+    try {
+      const c = await ghl('/contacts/search', { method: 'POST', body: JSON.stringify({ locationId: process.env.GHL_LOCATION_ID, query: appt.email || appt.phone, pageLimit: 1 }) });
+      const id = c && c.contacts && c.contacts[0] && c.contacts[0].id;
+      if (id) {
+        const n = await ghl('/contacts/' + encodeURIComponent(id) + '/notes');
+        const txt = ((n && n.notes) || []).map((x) => String(x.body || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3).join(' / ');
+        if (txt) { if (!found.bill) found.bill = prepLines(txt.replace(/ \/ /g, '\n')).bill; lines.push('GoHighLevel notes: ' + txt.slice(0, 400)); }
+      }
+    } catch (err) { console.log('visit prep: GoHighLevel notes not read', err.message); }
+  }
+  lines.push('Quarterly bill: ' + (found.bill || 'not in the booking'));
+  if (found.notes) lines.push('Booking notes: ' + found.notes);
+  return { lines, outside };
+}
 async function siteProposalTodos(st, ctx) {
   const today = melbToday(0), out = [], ticked = [], reopened = [];
   const todos = await loadTodos();
@@ -437,18 +524,26 @@ async function siteProposalTodos(st, ctx) {
     if (dupe) { st.made[e.id] = dupe.id; continue; }
     const real = looksAddress(appt.address), who = appt.name || '"' + appt.title + '"';
     const when = new Date(e.start.dateTime).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    // visit prep: service area, quarterly bill and booking notes (a problem here never stops the to-do)
+    const extra = await visitPrep(e, appt, ctx).catch((err) => { console.log('visit prep failed', err.message); return { lines: [] }; });
     const note = [
       'Sales visit ' + when + ': "' + appt.title + '"',
       !appt.name && 'Eltra couldn’t read the customer’s name from the booking, so please check who this is.',
       'Phone: ' + (appt.phone || 'not in the booking'),
       'Email: ' + (appt.email || 'not in the booking'),
       real ? 'Address: ' + appt.address : 'Address needs confirming: ' + (appt.address ? 'the booking only says "' + appt.address + '".' : 'the booking has no address.'),
+      ...extra.lines,
       'Added automatically from Will’s calendar.'
     ].filter(Boolean).join('\n');
     const meta = { kind: 'siteproposal', customer: appt.name || appt.title, address: appt.address, email: appt.email, phone: appt.phone || '', day, eventId: e.id, addressToConfirm: !real };
     const t = await addTodo({ owner: 'will', section: SEND_SECTION, text: (appt.name ? 'Send Pylon proposal to ' + appt.name : 'Send Pylon proposal for ' + who) + ' (' + (real ? appt.address : 'address to confirm') + ')', due: day, ref: (appt.name || appt.title) + ' · auto', note, meta });
     todos.items.push(t); out.push(t);
     st.made[e.id] = t.id;
+    if (extra.outside) {   // outside northern and western Melbourne: a red to-do for Will to check before going
+      const a = await addTodo({ owner: 'will', section: 'Quoting', text: 'Check the sales visit with ' + (appt.name || appt.title) + ': ' + extra.outside + ' looks outside our service area (northern and western Melbourne)', due: day, urgency: 'red', ref: (appt.name || appt.title) + ' · auto',
+        note: 'Visit ' + when + (appt.address ? ' at ' + appt.address : '') + '. The service area postcodes are in Settings.', meta: { kind: 'servicearea', eventId: e.id, customer: appt.name || appt.title, day } });
+      todos.items.push(a); out.push(a);
+    }
   }
   // 2. tick off open ones whose proposal has gone out; reopen ones ticked with no Pylon project and no sent email (once)
   const since = Date.parse(st.since);
@@ -555,7 +650,7 @@ export async function siteMissedBrief() {
 // A calendar install Eltra has no job for gets its date recorded (as job_install_date would), so the stock, CES and
 // commissioning reminders run. An install event with no clear customer name gets one "confirm" to-do for Ethan.
 const INV_LOOKBACK = 14, INV_AHEAD = 30, INV_SECTION = 'Accounts';
-const invoiceText = (n) => 'Send invoice to ' + n;
+const invoiceText = (n) => 'Send final invoice to ' + n;
 const gstText = (n) => 'Work out the GST on the ' + n + ' job';
 const NOT_INSTALL = /\b(sales|quote|quoting|consult\w*|assessment|appointment|site visit|in[- ]?home|away|hold|call|phone|meeting)\b/i;
 const CREW = /^(will|ethan|team|crew|eltra|eltra energy)(\s*(&|and|\+|,)\s*(will|ethan|team|crew))*$/i;
@@ -576,6 +671,7 @@ export function installCustomer(title) {
   const ok = CUST_NAME.test(left) && words.length <= 5 && !/\d/.test(left) && !/^(tbc|tba|customer|client|job|new|the)$/i.test(left);
   return { name: ok ? left : '', left };
 }
+const dayAfter = (day, n) => new Date(Date.parse(day + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const melbDayOf = (x) => (x && (x.date || (x.dateTime && new Date(x.dateTime).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' })))) || '';
 // the last day an event covers (all-day events end the day after)
 function lastDayOf(e) {
@@ -660,7 +756,8 @@ async function installInvoiceCheck(s, jobs, signedList, added) {
       if (memo[step.kind]) continue;                                                             // added before (even if since deleted)
       const have = coveredBy(todos.items, step.re, step.kind, x.name);
       if (have) { memo[step.kind] = have.id; continue; }
-      const t = await addTodo({ owner: 'ethan', section: INV_SECTION, text: step.text(x.name), due: x.day, ref: x.name, meta: { kind: step.kind, customer: x.name, installDate: x.day, from: x.src.join('+') } });
+      const due = step.kind === 'installinvoice' ? dayAfter(x.day, 1) : x.day;   // the final invoice is due the day after the last install day
+      const t = await addTodo({ owner: 'ethan', section: INV_SECTION, text: step.text(x.name), due, ref: x.name, meta: { kind: step.kind, customer: x.name, installDate: x.day, from: x.src.join('+') } });
       todos.items.push(t); added.push(t); memo[step.kind] = t.id;
     }
     memo.day = x.day;
@@ -704,7 +801,7 @@ async function weeklyTodos(s) {
 
 // ---- One CES to-do per job (Will asked for this) ----
 // A job booked over several days ("Kirk Donaldson Install (Day 1)", "(Day 2)") can end up saved as more than one job,
-// so jobs are grouped by customer: "Create the CES for <customer>" is added once, due on the last install day, and
+// so jobs are grouped by customer: "Create the CES for <customer>" is added once, due the day after the last install day, and
 // never while one for that customer is still open.
 const CES_SECTION = 'Grid & Compliance - CES', CES_RE = /^\s*create the ces\b/i;
 const cesText = (n) => 'Create the CES for ' + n + ' and send it to the inspector';
@@ -754,12 +851,120 @@ async function cesTodos(groups, today, inDays, added) {
     const mine = items.filter((t) => CES_RE.test(t.text || '') && cesKeyOf(t) === k);
     const open = mine.find((t) => !t.done);
     const minDay = new Date(Date.parse(grp.day + 'T12:00:00Z') - 14 * 864e5).toISOString().slice(0, 10);
-    if (open) { if ((open.due || '') < grp.day) await updateTodo(open.id, { due: grp.day }); }          // never a second open one
+    const due = dayAfter(grp.day, 1);                                                                    // the day after the last install day
+    if (open) { if ((open.due || '') < due) await updateTodo(open.id, { due }); }                        // never a second open one
     else if (!mine.some((t) => (t.meta && t.meta.installDate === grp.day) || (t.due && t.due >= minDay))) {   // not already done for this install
-      const t = await addTodo({ owner: 'will', section: CES_SECTION, text: cesText(grp.name), due: grp.day, ref: grp.name + ' · auto', meta: { kind: 'ces', customer: grp.name, installDate: grp.day } });
+      const t = await addTodo({ owner: 'will', section: CES_SECTION, text: cesText(grp.name), due, ref: grp.name + ' · auto', meta: { kind: 'ces', customer: grp.name, installDate: grp.day } });
       items.push(t); added.push(t);
     }
     for (const j of grp.jobs) j.flags = { ...(j.flags || {}), ces: true };
+  }
+}
+
+// ---- Process audit: money and compliance steps per job (Will asked for this) ----
+// "2026-03-02 Sarah Nguyen – 14 Grevillea Cres, Sunbury" → "Sarah Nguyen"
+function folderCustomer(n) {
+  const rest = String(n || '').replace(/^\s*\d{4}-\d{2}-\d{2}\s*/, '').split(/\s+[–—-]\s+|,/)[0].trim();
+  const name = cleanJobName(rest);
+  return /^\p{L}[\p{L}'. &-]{1,58}\p{L}$/u.test(name) && !/\d/.test(name) ? name : '';
+}
+// is this to-do about this job's customer? (its saved customer or ref, else the whole name in the text)
+function aboutJob(t, jb) {
+  const low = normName(cleanJobName(jb.name)); if (low.length < 3) return false;
+  const who = normName(cleanJobName(customerOf(t)));
+  return who === low || (' ' + normName(t.text) + ' ').includes(' ' + low + ' ');
+}
+const doneDay = (t) => (t.doneAt ? new Date(t.doneAt).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' }) : melbToday(0));
+const stockTodoFor = (items, jb) => (jb.stockTodoId && items.find((t) => t.id === jb.stockTodoId)) || items.find((t) => /^\s*order stock\b/i.test(t.text || '') && aboutJob(t, jb)) || null;
+const STEP_TODOS = {
+  deposit: (t) => (t.meta && t.meta.kind === 'deposit') || /^\s*confirm deposit received\b/i.test(t.text || ''),
+  invoice: (t) => (t.meta && t.meta.kind === 'installinvoice') || /^\s*send (final )?invoice to\b/i.test(t.text || ''),
+  chase: (t) => (t.meta && t.meta.kind === 'chasepay') || /^\s*chase payment for\b/i.test(t.text || ''),
+  stc: (t) => (t.meta && t.meta.kind === 'stc') || /^\s*lodge the stcs?\b/i.test(t.text || ''),
+  comm: (t) => (t.meta && t.meta.kind === 'commissioning') || /dnsp commissioning notice/i.test(t.text || ''),
+  ces: (t) => (t.meta && t.meta.kind === 'ces') || CES_RE.test(t.text || ''),
+  cesChase: (t) => (t.meta && t.meta.kind === 'ceschase') || /^\s*chase inspector for signed-off ces\b/i.test(t.text || '')
+};
+const stepTodos = (items, kind, jb) => items.filter((t) => STEP_TODOS[kind](t) && aboutJob(t, jb));
+async function jobSteps(jb, ctx) {
+  const { today, added, todos } = ctx, items = todos.items, fl = jb.flags;
+  const add = async (input) => { const t = await addTodo({ ref: jb.name + ' · auto', ...input }); items.push(t); added.push(t); return t; };
+  const tick = async (list, why) => { for (const t of list) if (!t.done) { await updateTodo(t.id, { done: true, append_note: 'Ticked off by Eltra: ' + why + '.' }); t.done = true; t.doneAt = new Date().toISOString(); } };
+  // ticked to-dos fill in the job's dates (a date someone typed is never overwritten)
+  const ticked = (kind) => stepTodos(items, kind, jb).filter((t) => t.done).sort((a, b) => String(a.doneAt || '').localeCompare(String(b.doneAt || '')))[0];
+  const fill = (field, kind) => { if (jb[field]) return; const t = ticked(kind); if (t) jb[field] = doneDay(t); };
+  fill('depositReceived', 'deposit'); fill('invoiceSent', 'invoice'); fill('stcsLodged', 'stc'); fill('commissioned', 'comm');
+  if (ctx.init) {   // jobs already under way when this update went live: no catch-up chasers
+    if (jb.invoiceSent) fl.chasePay = jb.invoiceSent;
+    if (jb.installDate && dayAfter(jb.installDate, 4) <= today) fl.cesChase = true;
+  }
+  if (jb.invoicePaid) await tick(stepTodos(items, 'chase', jb), 'the invoice is marked paid');
+  if (jb.depositReceived) await tick(stepTodos(items, 'deposit', jb), 'the deposit is marked received (' + jb.depositReceived + ')');
+  if (jb.cesAt) await tick(stepTodos(items, 'cesChase', jb), 'the signed-off CES arrived ' + jb.cesAt);
+  // a stock to-do made before the deposit came in: take "deposit not yet received" off it
+  if (jb.depositReceived) {
+    const st = stockTodoFor(items, jb);
+    if (st && !st.done && / – deposit not yet received$/.test(st.text || '')) { const text = st.text.replace(/ – deposit not yet received$/, ''); await updateTodo(st.id, { text }); st.text = text; }
+  }
+  // stock (Ethan): signed with the deposit in, or the install date confirmed (not a calendar guess), whichever comes first
+  const confirmed = jb.installDate && jb.installDate > today && (jb.installSource !== 'calendar' || (jb.projectId && !jb.unsigned));
+  if (!fl.stock && ((jb.projectId && !jb.unsigned && jb.depositReceived) || confirmed)) {
+    if (!stockTodoFor(items, jb)) { const t = await add({ owner: 'ethan', section: 'Order stock', text: stockText(jb, jb.installDate > today ? jb.installDate : ''), due: stockDue(jb, jb.installDate > today ? jb.installDate : '', today), meta: { kind: 'stock', customer: jb.name } }); jb.stockTodoId = t.id; }
+    fl.stock = true;
+  }
+  // final invoice sent 7+ days ago and not paid → chase payment (Ethan), once per invoice date
+  if (jb.invoiceSent && !jb.invoicePaid && dayAfter(jb.invoiceSent, 7) <= today && fl.chasePay !== jb.invoiceSent) {
+    if (!stepTodos(items, 'chase', jb).some((t) => !t.done)) await add({ owner: 'ethan', section: 'Accounts', text: 'Chase payment for ' + jb.name, due: today, note: 'Final invoice sent ' + jb.invoiceSent + ' and not marked paid yet. Once it’s paid, put the date on the job in Signed jobs (or tell Eltra).', meta: { kind: 'chasepay', customer: jb.name, invoiceSent: jb.invoiceSent } });
+    fl.chasePay = jb.invoiceSent;
+  }
+  // no signed-off CES 3 days after the CES to-do (which is due the day after the last install day) → chase the inspector (Will)
+  const day = jb.installDate;
+  if (day && fl.ces && !jb.cesAt && !fl.cesChase && dayAfter(day, 4) <= today && day >= melbToday(-45) && !stepTodos(items, 'stc', jb).length) {
+    if (!stepTodos(items, 'cesChase', jb).length) await add({ owner: 'will', section: CES_SECTION, text: 'Chase inspector for signed-off CES: ' + jb.name, due: today, note: 'Installed ' + day + '. No signed-off CES email has come in yet.', meta: { kind: 'ceschase', customer: jb.name, installDate: day } });
+    fl.cesChase = true;
+  }
+}
+// The commissioning details checked in Pylon with dnsp_task_pack (read-only), noted on the to-do so Will only has to
+// open the task and approve it. At most 2 per run, and only with time to spare; otherwise the note says how to get it.
+async function commissioningPack(jb, ctx) {
+  const how = 'Tap "Commissioning task" on this to-do for the Claude in Chrome instruction with Copy and Open portal buttons, check it, then submit.';
+  if (!jb.projectId || !pylonReady()) return { note: 'No Pylon project on this job, so Eltra couldn’t prepare the commissioning details. ' + how };
+  if (ctx.packs >= 2 || Date.now() - ctx.started > (ctx.force ? 18000 : 10000)) return { note: how };
+  ctx.packs++;
+  try {
+    const r = await toolByName('dnsp_task_pack').run({ project_id: jb.projectId, task: 'commissioning', install_date: jb.installDate, ces_number: jb.cesNumber || undefined });
+    const bt = r.browser_task || {};
+    return { note: ['Commissioning details prepared by Eltra from Pylon' + (bt.distributor ? ' for ' + bt.distributor : '') + '.',
+      r.missing && r.missing.length ? 'Still needed: ' + r.missing.join(', ') + '.' : 'Nothing missing.',
+      bt.portal_url ? 'Portal: ' + bt.portal_url : '', how].filter(Boolean).join('\n') };
+  } catch (e) { console.log('commissioning pack failed', jb.name, e.message); return { note: 'Eltra couldn’t prepare the commissioning details just now (' + String(e.message || e).slice(0, 120) + '). ' + how }; }
+}
+// Red flags (once per to-do):
+//  • a commissioning, STC or final invoice to-do 3+ days overdue → a red alert to-do for Will (ticked off with it)
+//  • "Book the install date with …" 3+ days overdue → red (the dashboard shows a Propose date button)
+//  • "Send Pylon proposal …" still open 48 hours after the visit → red
+const OVERDUE_RE = /dnsp commissioning notice|^\s*lodge the stcs?\b|^\s*send (final )?invoice to\b/i;
+async function overdueAlerts(todos, today, added) {
+  const items = todos.items, cut = melbToday(-3);
+  for (const a of items.filter((t) => t.meta && t.meta.kind === 'overduealert' && !t.done)) {   // the original's done (or gone): tick the alert
+    const of = items.find((t) => t.id === a.meta.of);
+    if (!of || of.done) { await updateTodo(a.id, { done: true, append_note: 'Ticked off by Eltra: ' + (of ? 'done' : 'the to-do was removed') + '.' }); a.done = true; }
+  }
+  for (const t of items.slice()) {
+    if (t.done) continue;
+    if (OVERDUE_RE.test(t.text || '') && t.due && t.due <= cut && !(t.meta && t.meta.kind === 'overduealert')) {
+      if (items.some((x) => x.meta && x.meta.kind === 'overduealert' && x.meta.of === t.id)) continue;
+      const a = await addTodo({ owner: 'will', section: t.section, text: 'Overdue 3+ days: ' + t.text, due: today, urgency: 'red', ref: t.ref || '', note: 'Due ' + t.due + (t.owner && t.owner !== 'will' ? ', for ' + (t.owner === 'ethan' ? 'Ethan' : 'the team') : '') + '. Ticks itself off when that to-do is done.', meta: { kind: 'overduealert', of: t.id, customer: (t.meta && t.meta.customer) || customerOf(t) } });
+      items.push(a); added.push(a);
+      continue;
+    }
+    if (/^\s*book the install date with\b/i.test(t.text || '') && t.due && t.due <= cut && t.urgency !== 'red') {
+      await updateTodo(t.id, { urgency: 'red', append_note: '3+ days overdue. Tap Propose date to ask the customer about a date.' }); t.urgency = 'red';
+      continue;
+    }
+    if (t.meta && t.meta.kind === 'siteproposal' && t.meta.day && t.meta.day <= melbToday(-2) && t.meta.day >= melbToday(-30) && t.urgency !== 'red') {
+      await updateTodo(t.id, { urgency: 'red', append_note: 'No proposal shared 48 hours after the visit.' }); t.urgency = 'red';
+    }
   }
 }
 
@@ -772,6 +977,7 @@ async function automationsAsWill({ force = false } = {}) {
   const first = !s.lastRun, added = [], started = Date.now();
   const google = await googleStatus().catch(() => ({ connected: false }));   // Will's Google (background jobs run as Will)
   const jobs = await loadJobs();
+  LEADS = ((await loadPrefs().catch(() => null)) || {}).leadTimes || {};
   let signedList = [], pylonProjects = null;   // signed Pylon projects seen this run: { name, projectId }; all projects loaded
 
   // 0. Weekly repeating to-dos (done first so a Pylon or Google hiccup later can't hold them up)
@@ -850,7 +1056,7 @@ async function automationsAsWill({ force = false } = {}) {
       }).catch(() => {});
     }
     if (found.length) {
-      const today = melbToday(0), booked = [];
+      const today = melbToday(0), booked = [], backup = new Map();
       for (const e of found) {
         const m = !s.calSeen[e.id] && !first && e.day >= today && String(e.summary).match(INSTALL_TITLE);
         const job = m && signedMatch(signedList, jobs, m[2]);
@@ -858,8 +1064,15 @@ async function automationsAsWill({ force = false } = {}) {
           const jb = upsertJob(jobs, { name: job.name, projectId: job.projectId });
           setInstall(jobs, jb.name, e.day, 'calendar', jb.projectId);
           booked.push(jb);
-        } else setInstall(jobs, custOf(e.summary), e.day, 'calendar');   // the backup, as before
+        } else {   // the backup, as before; a multi-day install (Day 1, Day 2) is one job on its last day
+          const who = custOf(e.summary), k = normName(who), x = backup.get(k);
+          if (!x) backup.set(k, { who, day: e.day, first: e.day }); else { if (e.day > x.day) x.day = e.day; if (e.day < x.first) x.first = e.day; }
+        }
         s.calSeen[e.id] = e.day;
+      }
+      for (const x of backup.values()) {
+        const j = setInstall(jobs, x.who, x.day, 'calendar');
+        if (j && j.installDate === x.day && x.first !== x.day) j.installStart = x.first;
       }
       if (booked.length) {
         await saveJobs(jobs);   // keep the dates even if a to-do or the email below fails
@@ -901,10 +1114,13 @@ async function automationsAsWill({ force = false } = {}) {
   }
 
   // 2. Reminders from each job's install date:
-  //    a week before → Ethan orders the stock (with the kit) · last install day → Will creates the CES (once per job) and sends it to the
-  //    inspector · 2 weeks after → Will lodges the DNSP commissioning notice (once the inspector has been).
+  //    install date confirmed (or signed with the deposit in) → Ethan orders the stock (lead time by brand, a week-before
+  //    backstop) · day after the last install day → Will creates the CES (once per job) and sends it to the inspector ·
+  //    signed-off CES in (else 2 weeks after) → Will lodges the DNSP commissioning notice. Plus the money steps (jobSteps).
   {
     const today = melbToday(0), inDays = (n) => melbToday(n);
+    // one job per customer: Day 1 / Day 2 and calendar-only installs merged, the Bob Smith test job removed
+    try { const m = mergeDuplicateJobs(jobs); if (m.length) console.log('jobs tidied:', m.join('; ')); } catch (e) { console.log('merging jobs failed', e.message); }
     // switching over from the calendar-only version: jobs already under way don't get repeat reminders
     if (!s.jobsInit) {
       for (const jb of jobs.list) if (jb.installDate) jb.flags = { ...(jb.flags || {}), stock: true, ces: jb.installDate < inDays(-1), comm: jb.installDate < today };
@@ -913,10 +1129,23 @@ async function automationsAsWill({ force = false } = {}) {
     // jobs with no Drive folder yet (signed before Eltra moved folders, or moved into Active Jobs by hand): hourly, link the
     // customer's folder already in Active Jobs so it can move to Completed Jobs later, and notice folders moved to Completed
     // Jobs by hand. Nothing in Drive is changed here.
-    if (google.connected && !first && jobs.list.some((j) => !j.closed && (!j.folderId || (!j.folderDone && !j.commTodoId)))
+    // Folders in Active Jobs that no job uses become jobs of their own (customer name from the folder name, linked to its
+    // signed Pylon project when the name matches), so they get tracked through to Completed Jobs.
+    if (google.connected && !first
       && (!s.folderLinkAt || Date.now() - Date.parse(s.folderLinkAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 8000)) {
       s.folderLinkAt = new Date().toISOString();
-      try { await jobFolderReport(jobs); } catch (e) { console.log('linking job folders failed', e.message); }
+      try {
+        const rep = await jobFolderReport(jobs);
+        for (const f of rep.untracked || []) {
+          const name = folderCustomer(f.name); if (!name || !f.id) continue;
+          const m = signedMatch(signedList, jobs, name);
+          const jb = upsertJob(jobs, { name: m ? m.name : name, projectId: m ? m.projectId : undefined });
+          if (jb.folderId) continue;
+          Object.assign(jb, { folderId: f.id, folderUrl: f.link, folderFrom: 'found in Active Jobs (untracked)' });
+          if (!jb.installDate) jb.flags = { stock: true, ces: true, comm: true, ...(jb.flags || {}) };   // an older job: no catch-up reminders
+          console.log('Active Jobs folder now tracked as a job:', f.name);
+        }
+      } catch (e) { console.log('linking job folders failed', e.message); }
     }
     // loose dated customer folders in Customer Quotes → Quoted Jobs (hourly; a Drive problem never stops the rest)
     if (google.connected && (!s.quoteTidyAt || Date.now() - Date.parse(s.quoteTidyAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 8000)) {
@@ -924,36 +1153,50 @@ async function automationsAsWill({ force = false } = {}) {
       try { const r = await tidyLooseQuoteFolders(); if (r.moved.length) console.log('moved into Quoted Jobs:', r.moved.join(', ')); }
       catch (e) { console.log('tidying Customer Quotes failed', e.message); }
     }
-    let todoItems = null;   // loaded only when a job's folder is waiting on its commissioning to-do
+    // Process audit: money and compliance steps per job (see jobSteps below). Loaded once for every job.
+    let todos = null;
+    try { todos = await loadTodos(); } catch (e) { console.log('to-dos not loaded for job steps', e.message); }
+    // init: the first run of this update only fills in dates from to-dos already ticked, so old jobs don't get a flood of
+    // payment and inspector chasers
+    const ctx = { today, added, todos, started, force, packs: 0, init: !s.auditInit && !first };
     for (const jb of jobs.list) {
-      const day = jb.installDate; if (!day || jb.closed) continue;
+      if (jb.closed) continue;
       jb.flags = jb.flags || {};
-      // commissioning to-do ticked → the customer folder moves from Active Jobs to Completed Jobs
-      if (jb.folderId && !jb.folderDone && (jb.commTodoId || jb.flags.comm)) {
-        try {
-          todoItems = todoItems || (await loadTodos()).items;
-          if (!jb.commTodoId) {   // a folder linked later: find the commissioning to-do that was already added for this customer
-            const low = normName(jb.name);
-            const found = low && todoItems.find((t) => /dnsp commissioning notice/i.test(t.text || '') && (' ' + normName(t.text) + ' ').includes(' ' + low + ' '));
-            if (found) jb.commTodoId = found.id;   // none (e.g. an older job): the folder stays until it's moved by hand
-          }
-          const ct = jb.commTodoId && todoItems.find((t) => t.id === jb.commTodoId);
-          if (ct && ct.done) { await jobFolderDone(jb.folderId); jb.folderDone = new Date().toISOString(); delete jb.folderError; }
-        } catch (e) { jb.folderError = String(e.message || e).slice(0, 300); console.log('moving folder to Completed Jobs failed', jb.name, e.message); }
+      if (todos) { try { await jobSteps(jb, ctx); } catch (e) { console.log('job steps failed', jb.name, e.message); } }
+      const day = jb.installDate; if (!day) continue;
+      // the job is finished (invoice paid, STCs lodged, commissioning done) → the customer folder moves from Active Jobs
+      // to Completed Jobs. Before this update it moved as soon as the commissioning to-do was ticked.
+      if (jb.folderId && !jb.folderDone && jobComplete(jb)) {
+        try { await jobFolderDone(jb.folderId); jb.folderDone = new Date().toISOString(); delete jb.folderError; }
+        catch (e) { jb.folderError = String(e.message || e).slice(0, 300); console.log('moving folder to Completed Jobs failed', jb.name, e.message); }
       }
       if (first) { jb.flags = { stock: true, ces: day < inDays(-1), comm: day <= inDays(-14) }; continue; }
-      if (!jb.flags.stock && day > today && day <= inDays(7)) {
-        const due = new Date(Date.parse(day + 'T12:00:00Z') - 7 * 864e5).toISOString().slice(0, 10);
-        added.push(await addTodo({ owner: 'ethan', section: 'Order stock', text: 'Order stock for ' + jb.name + ' (install ' + day + ')' + (jb.kit ? ': ' + jb.kit : ''), due: due < today ? today : due, ref: jb.name + ' · auto' }));
-        jb.flags.stock = true;
+      // backstop: a week before the install, make sure there's a stock order to-do, and an open one turns red
+      if (day > today && day <= inDays(7)) {
+        if (!jb.flags.stock) {
+          const t = await addTodo({ owner: 'ethan', section: 'Order stock', text: stockText(jb, day), due: stockDue(jb, day, today), ref: jb.name + ' · auto', meta: { kind: 'stock', customer: jb.name } });
+          added.push(t); jb.stockTodoId = t.id; jb.flags.stock = true; jb.flags.stockWeek = day;
+        } else if (jb.flags.stockWeek !== day && todos) {
+          const st = stockTodoFor(todos.items, jb);
+          if (st && !st.done) await updateTodo(st.id, { urgency: 'red', append_note: 'The install is on ' + day + ' and the stock still isn’t ordered.' });
+          jb.flags.stockWeek = day;
+        }
       }
-      if (!jb.flags.comm && day <= inDays(-14)) {
-        const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (installed ' + day + ', inspection should be done)', due: today, ref: jb.name + ' · auto' });
+      // DNSP commissioning (Will): as soon as the signed-off CES has arrived, else 2 weeks after the install
+      if (!jb.flags.comm && day <= today && (jb.cesAt || day <= inDays(-14))) {
+        const why = jb.cesAt ? 'signed-off CES received ' + jb.cesAt : 'installed ' + day + ', inspection should be done';
+        const pack = await commissioningPack(jb, ctx);
+        const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (' + why + ')', due: today, ref: jb.name + ' · auto',
+          note: pack.note, meta: { kind: 'commissioning', customer: jb.name, projectId: jb.projectId || '', installDate: day, cesNumber: jb.cesNumber || '' } });
         added.push(ct); jb.commTodoId = ct.id;
         jb.flags.comm = true;
       }
-      if (jb.flags.comm && day < inDays(-60) && (!jb.folderId || jb.folderDone)) jb.closed = true;   // never close a job whose folder is still in Active Jobs
+      // closed (off the list) once it's complete and its folder has moved; very old jobs close anyway
+      if (jb.flags.comm && day < inDays(-60) && (!jb.folderId || jb.folderDone) && (jobComplete(jb) || day < inDays(-180))) jb.closed = true;
     }
+    if (todos) s.auditInit = s.auditInit || new Date().toISOString();
+    // alerts: overdue commissioning, STC and final invoice to-dos; late install bookings and proposals
+    if (!first && todos) { try { await overdueAlerts(todos, today, added); } catch (e) { console.log('overdue alerts failed', e.message); } }
     // install day → one CES to-do per customer job, on its last install day (a two-day job gets one, not two)
     if (!first) {
       const groups = cesGroups(jobs);
@@ -966,6 +1209,7 @@ async function automationsAsWill({ force = false } = {}) {
     // DNSP pre-approval due dates follow the install date (set from the calendar, job_install_date, the dashboard or a
     // customer confirmation, and moved when it moves)
     try { await syncPreApprovals(jobs); } catch (e) { console.log('DNSP pre-approval due dates failed', e.message); }
+    await mergeFreshJobs(jobs);   // keep dates edited in the dashboard (and CESs noted) while this run was going
     await saveJobs(jobs);
   }
 

@@ -382,6 +382,21 @@
   .tlist .due.over { color: var(--red); } .tlist .due.today { color: var(--amber); }
   .tdraft { font: inherit; font-size: 12.5px; font-weight: 700; color: var(--blue); background: var(--blue-soft); border: 0; border-radius: 999px; padding: 4px 10px; margin-right: 6px; cursor: pointer; }
   a.tdraft { display: inline-block; text-decoration: none; }
+  /* Signed jobs panel (process audit) */
+  .sj { list-style: none; margin: 0; padding: 0; }
+  .sj > li { padding: 12px 4px; border-bottom: 1px solid var(--line); }
+  .sj > li:last-child { border-bottom: 0; }
+  .sj .r1 { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-weight: 600; color: var(--ink); }
+  .sj .r1 small { font-weight: 400; color: var(--muted); font-size: 13.5px; }
+  .sj .kit { font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+  .sj .f { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 10px; margin-top: 8px; }
+  .sj .f label { display: grid; gap: 2px; font-size: 12.5px; color: var(--muted); }
+  .sj .f input[type=date] { font: inherit; font-size: 14px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; min-width: 0; }
+  .sj .f input.set { border-color: var(--green); }
+  .sj .ticks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 13.5px; color: var(--muted); }
+  .sj .wait { font-size: 13px; color: var(--amber); margin-top: 6px; }
+  .sj .wait.ok { color: var(--green); }
+  .ev .with { font-size: 13.5px; color: var(--muted); font-weight: 400; }
   .tdraft:disabled { color: var(--dim); background: transparent; border: 1px solid var(--line); cursor: default; }
   .tlist .x { width: 36px; height: 36px; border: 0; background: transparent; color: var(--dim); font-size: 20px; border-radius: 8px; cursor: pointer; }
   .tlist .x:hover { color: var(--red); background: var(--red-soft); }
@@ -658,6 +673,11 @@
     </section>
   </div>
 
+  <section class="hud" id="sjBox" aria-labelledby="sjH">
+    <div class="hh"><h2 id="sjH">Signed jobs</h2><small id="sjStamp">Deposit, invoice and compliance dates</small></div>
+    <div class="hb" id="sjobs"><div class="skel"></div></div>
+  </section>
+
   <section class="hud" id="whkBox" aria-labelledby="whkH" hidden>
     <div class="hh"><h2 id="whkH">Pylon webhook log</h2><small>Latest 20</small></div>
     <div class="hb" id="whk"></div>
@@ -708,6 +728,13 @@
     <p class="vhint" style="max-width:none; text-align:left">The page you log in to for each distributor. Eltra adds an “Open portal” button to pre-approval and commissioning tasks.</p>
     <div class="vgrid" id="portalList"></div>
     <div style="display:flex; gap:10px; align-items:center"><button type="button" class="btn no" id="savePortals">Save portal links</button><span class="vhint" id="portalMsg" style="text-align:left"></span></div>
+    <h3>Stock lead times</h3>
+    <p class="vhint" style="max-width:none; text-align:left">Days before the install that Ethan’s “Order stock” to-do is due, by brand in the job’s kit. “Other” is used for any other kit.</p>
+    <div class="vgrid" id="leadList"></div>
+    <h3>Service area</h3>
+    <p class="vhint" style="max-width:none; text-align:left">Postcodes Eltra treats as our area (northern and western Melbourne), as ranges like 3000-3099, separated by commas. A sales visit outside them gets a red to-do for Will.</p>
+    <div class="vgrid"><label for="serviceArea">Postcodes<input type="text" id="serviceArea" autocomplete="off" style="font:inherit; font-size:15px; border:1px solid var(--line); border-radius:8px; padding:7px"></label></div>
+    <div style="display:flex; gap:10px; align-items:center"><button type="button" class="btn no" id="saveJobPrefs">Save lead times and area</button><span class="vhint" id="jobPrefsMsg" style="text-align:left"></span></div>
     <h3>Connections</h3>
     <div class="sys" id="sys"></div>
     <h3>Account</h3>
