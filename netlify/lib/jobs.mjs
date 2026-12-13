@@ -7,8 +7,20 @@ import crypto from 'node:crypto';
 
 const KEY = 'jobs';
 export const normName = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
-export async function loadJobs() { const d = (await store().get(KEY, { type: 'json' })) || {}; return { list: Array.isArray(d.list) ? d.list : [] }; }
-export const saveJobs = (d) => store().setJSON(KEY, { list: d.list.slice(-300) });
+// d.removed: ids of jobs deleted or merged away (the Bob Smith test job, Day 2 duplicates). Kept in the record so a
+// copy loaded before the clean-up (a long background run, the dashboard, a tool) can't bring them back when it saves.
+export async function loadJobs() {
+  const d = (await store().get(KEY, { type: 'json' })) || {};
+  return { list: Array.isArray(d.list) ? d.list : [], removed: new Set(Array.isArray(d.removed) ? d.removed : []) };
+}
+export async function saveJobs(d) {
+  const cur = (await store().get(KEY, { type: 'json' }).catch(() => null)) || {};
+  const removed = [...new Set([...(Array.isArray(cur.removed) ? cur.removed : []), ...(d.removed || [])])].slice(-300);
+  const gone = new Set(removed);
+  d.list = d.list.filter((j) => !gone.has(j.id));
+  d.removed = gone;
+  return store().setJSON(KEY, { list: d.list.slice(-300), removed });
+}
 
 // find a job by customer name (loose match either way) or Pylon project id
 export function findJob(d, who, projectId) {
@@ -131,18 +143,22 @@ export function leadDaysFor(kit, leads) {
 
 // ---- One job per customer (Day 1 / Day 2 installs, calendar-only installs) ----
 // the customer's name without "Install", "(Day 2)", kit words etc. ("Kirk Donaldson Install (Day 2)" → "Kirk Donaldson")
+// the crew after the customer: "- Will & Ethan", "– Ethan", ": Will and Ethan", or a bare "Will & Ethan" at the end
+const CREW_TAIL = /(\s*[-–—:|,]\s*(will|ethan|team|crew|eltra)(\s*(&|and|\+|,|\/)\s*(will|ethan|team|crew))*|\s+(will\s*(&|and|\+|\/)\s*ethan|ethan\s*(&|and|\+|\/)\s*will))\s*$/i;
 export function cleanJobName(n) {
-  const t = String(n || '').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\bday\s*\d+(\s*(of|\/)\s*\d+)?\b/gi, ' ').replace(/\binstall(ation)?s?\b/gi, ' ')
+  const t = String(n || '').replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim().replace(CREW_TAIL, ' ').replace(/\bday\s*\d+(\s*(of|\/)\s*\d+)?\b/gi, ' ').replace(/\binstall(ation)?s?\b/gi, ' ')
     .replace(/^\s*hold\b/i, ' ').replace(/[-–—:|]+/g, ' ').replace(/\s+/g, ' ').trim();
   return t || String(n || '').trim();
 }
 // Merge open jobs that are the same customer once "Install", "(Day 1)" etc. are taken off. The job with a Pylon project
 // (else the oldest) is kept: it takes the last install day as installDate (first day as installStart), any dates and
 // folder the others had, and the others are dropped. Also drops the "Bob Smith" test job. → list of what was merged.
+const NAME_JUNK = /\binstall(ation)?s?\b|\bday\s*\d|\(|\bwill\s*(&|and)\s*ethan\b/i;
 export function mergeDuplicateJobs(d) {
   const out = [];
-  const before = d.list.length, removedTest = d.list.filter((j) => normName(j.name) === 'bob smith').map((j) => j.id);
-  d.list = d.list.filter((j) => normName(j.name) !== 'bob smith');
+  const isTest = (j) => /\bbob smith\b/.test(normName(j.name));
+  const before = d.list.length, removedTest = d.list.filter(isTest).map((j) => j.id);
+  d.list = d.list.filter((j) => !isTest(j));
   if (d.list.length !== before) out.push('removed the Bob Smith test job');
   const groups = new Map();
   for (const j of d.list) {
@@ -157,7 +173,8 @@ export function mergeDuplicateJobs(d) {
     if (new Set(list.map((j) => j.projectId).filter(Boolean)).size > 1) continue;
     if (list.length < 2) {
       const j = list[0], clean = cleanJobName(j.name);
-      if (clean !== j.name && !j.projectId) { out.push('renamed "' + j.name + '" to ' + clean); j.name = clean; }
+      // a calendar-style name ("Pat Cao Install", "George … - Will & Ethan"); a clean Pylon name is never touched
+      if (clean !== j.name && (!j.projectId || j.unsigned || NAME_JUNK.test(j.name))) { out.push('renamed "' + j.name + '" to ' + clean); j.name = clean; }
       continue;
     }
     const keep = list.find((j) => j.projectId && !j.unsigned) || list.find((j) => j.projectId) || list.slice().sort((a, b) => String(a.signedAt || '').localeCompare(String(b.signedAt || '')))[0];
@@ -174,7 +191,7 @@ export function mergeDuplicateJobs(d) {
       if (keep.installDate !== last) { if (keep.installDate) keep.previousDate = keep.installDate; keep.installDate = last; }
       if (days[0] !== last) keep.installStart = days[0];
     }
-    if (!keep.projectId) keep.name = cleanJobName(keep.name);
+    if (!keep.projectId || keep.unsigned || NAME_JUNK.test(keep.name)) keep.name = cleanJobName(keep.name);
     out.push('merged ' + list.length + ' jobs into ' + keep.name);
   }
   if (drop.size) d.list = d.list.filter((j) => !drop.has(j));

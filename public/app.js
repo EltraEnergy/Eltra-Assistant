@@ -1162,10 +1162,21 @@
         (j.kit ? '<div class="kit">' + esc(j.kit) + '</div>' : '') +
         '<div class="f">' + SJ_FIELDS.map(function (f) { return '<label>' + esc(f[2]) + '<input type="date"' + (j[f[0]] ? ' class="set"' : '') + ' data-f="' + f[1] + '" value="' + esc(j[f[0]] || '') + '" aria-label="' + esc(f[2] + ' for ' + j.name) + '"></label>'; }).join('') + '</div>' +
         '<div class="ticks">' + SJ_TICKS.map(function (f) { return '<label><input type="checkbox" data-t="' + f[1] + '"' + (j[f[0]] ? ' checked' : '') + '> ' + esc(f[2]) + '</label>'; }).join('') + '</div>' +
-        '<div class="wait' + (j.missing && j.missing.length ? '' : ' ok') + '">' + (j.missing && j.missing.length ? 'Before Completed Jobs: ' + esc(j.missing.join(', ')) : 'Complete: the folder moves to Completed Jobs') + '</div></li>';
+        '<div class="wait' + (j.missing && j.missing.length ? '' : ' ok') + '">' + (j.missing && j.missing.length ? 'Moves to Completed Jobs only when the invoice is paid, STCs are lodged and commissioning is done. Still needed: ' + esc(j.missing.join(', ')) : 'Complete: the folder moves to Completed Jobs') + '</div></li>';
     }).join('') + '</ul>';
   }
-  function loadSignedJobs() { return api('jobs?all=1').then(function (d) { sjobs = d.jobs || []; renderSignedJobs(); }).catch(function (e) { $('sjobs').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; }); }
+  // Will's "Tidy & check jobs now": runs the job checks straight away and lists what was done
+  $('sjCheck').addEventListener('click', function () {
+    var b = $('sjCheck'), msg = $('sjCheckMsg'), rep = $('sjReport');
+    b.disabled = true; msg.textContent = 'Checking the jobs, Drive folders and to-dos…';
+    api('jobs', { method: 'POST', body: { action: 'check' } }).then(function (r) {
+      msg.textContent = 'Done.' + (r.drive ? '' : ' Google Drive isn’t connected, so the folders weren’t checked.');
+      rep.hidden = false;
+      rep.innerHTML = '<b>What Eltra did</b><ul>' + (r.report || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+      loadSignedJobs(); loadTodos();
+    }).catch(function (e) { msg.textContent = e.message; }).then(function () { b.disabled = false; });
+  });
+  function loadSignedJobs() { $('sjTools').hidden = isEthan(); return api('jobs?all=1').then(function (d) { sjobs = d.jobs || []; renderSignedJobs(); }).catch(function (e) { $('sjobs').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; }); }
   $('sjobs').addEventListener('change', function (e) {
     var el = e.target, li = el.closest('[data-job]'); if (!li) return;
     var body = { action: 'update', id: li.dataset.job };
