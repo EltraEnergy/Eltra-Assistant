@@ -753,7 +753,8 @@ tool({
   async run({ file_id, name }) { await g(DRIVE + '/files/' + encodeURIComponent(file_id) + '?supportsAllDrives=true', { method: 'PATCH', body: JSON.stringify({ name }) }); return { renamed: name }; }
 });
 
-// GoHighLevel: read-only lookups, plus two approved writes (create an Installation opportunity, move a stage).
+// GoHighLevel: read-only lookups, plus approved writes (create an Installation opportunity, fill in its Value / Features /
+// Address, move a stage, mark won or lost).
 const ghlCantDo = (e) => ({ title: 'GoHighLevel: this can’t go ahead', lines: [e.message, 'Approving this won’t change anything in GoHighLevel.'] });
 async function ghlPipeArg(pipes, pipeline) {
   if (!pipeline) return null;
@@ -810,8 +811,44 @@ tool({
   async run({ opportunity_id }) { return ghlOppOut(await ghlGetOpp(opportunity_id), await ghlPipelines()); }
 });
 
-const ghlMoney = (v) => { if (v == null || v === '') return null; const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^\d.]/g, '')); return isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null; };
-const ghlAud = (n) => '$' + n.toLocaleString('en-AU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+export const ghlMoney = (v) => { if (v == null || v === '') return null; const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[^\d.]/g, '')); return isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null; };
+export const ghlAud = (n) => '$' + n.toLocaleString('en-AU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+// The opportunity's Features and Address fields (Will asked for this: the GoHighLevel welcome email uses
+// {{opportunity.features}} and {{opportunity.address}}). They are opportunity custom fields in GoHighLevel, found by
+// their key (opportunity.features / opportunity.address) or else by name. → { features: {id, key, name} | null, address: … }
+let oppFieldCache = null;
+export async function ghlOppFields() {
+  if (oppFieldCache && oppFieldCache.t > Date.now() - 600000) return oppFieldCache.f;
+  const d = await ghl('/locations/' + encodeURIComponent(process.env.GHL_LOCATION_ID) + '/customFields?model=opportunity');
+  const list = (d.customFields || []).filter((f) => !f.model || f.model === 'opportunity');
+  const find = (k) => list.find((f) => String(f.fieldKey || '').toLowerCase() === 'opportunity.' + k) || list.find((f) => ghlNorm(f.name) === k) || null;
+  const out = (f) => f && { id: f.id, key: String(f.fieldKey || '').replace(/^opportunity\./i, ''), name: f.name };
+  const f = { features: out(find('features')), address: out(find('address')) };
+  oppFieldCache = { t: Date.now(), f };
+  return f;
+}
+// The customFields part of an opportunity create/update for Features and Address (only the ones given).
+// → { customFields, set: ['features', …], missing: ['Features', …] (the field isn't set up in GoHighLevel), note } (note: the field list couldn't be read)
+export async function ghlOppFieldsBody({ features, address }) {
+  const want = { features: String(features || '').trim().slice(0, 300), address: String(address || '').trim().slice(0, 300) };
+  if (!want.features && !want.address) return { customFields: [], set: [], missing: [], note: '' };
+  let f = null, note = '';
+  try { f = await ghlOppFields(); } catch (e) { note = 'couldn’t read GoHighLevel’s opportunity fields (' + e.message + '), so they were sent by key'; }
+  const customFields = [], set = [], missing = [];
+  for (const k of ['features', 'address']) {
+    if (!want[k]) continue;
+    if (f && !f[k]) { missing.push(k === 'features' ? 'Features' : 'Address'); continue; }
+    customFields.push(f ? { id: f[k].id, key: f[k].key || k, field_value: want[k] } : { key: k, field_value: want[k] });
+    set.push(k);
+  }
+  return { customFields, set, missing, note };
+}
+// what an opportunity has in its Features and Address fields now (for the Approve card)
+async function ghlOppFieldValues(o) {
+  const f = await ghlOppFields().catch(() => null), cf = o.customFields || [];
+  const val = (x) => { if (!x) return ''; const v = cf.find((c) => c.id === x.id); return v ? String(v.fieldValue ?? v.field_value ?? v.value ?? '') : ''; };
+  return { features: f ? val(f.features) : '', address: f ? val(f.address) : '' };
+}
 // Works out everything for a new Installation opportunity, without changing anything.
 async function ghlPlanCreate(i) {
   const name = String(i.customer_name || '').trim();
@@ -825,7 +862,7 @@ async function ghlPlanCreate(i) {
   else contact = await ghlFindContact({ email: i.email, phone: i.phone });
   let existing = [];
   if (contact && contact.id) existing = (await ghlOpps({ contact_id: contact.id, pipeline_id: pipe.id, status: 'open', limit: 20 })).filter((o) => o.contact_id === contact.id && o.pipeline_id === pipe.id);
-  return { name, pipe, stage, contact: contact && contact.id ? contact : null, existing, value: ghlMoney(i.value) };
+  return { name, pipe, stage, contact: contact && contact.id ? contact : null, existing, value: ghlMoney(i.value), features: String(i.features || '').trim(), address: String(i.address || '').trim() };
 }
 tool({
   name: 'ghl_create_opportunity', group: 'ghl', action: true,
@@ -833,7 +870,9 @@ tool({
   input_schema: { type: 'object', properties: {
     customer_name: { type: 'string', description: 'full name; also used as the opportunity name' }, email: { type: 'string' }, phone: { type: 'string' },
     contact_id: { type: 'string', description: 'if you already know the GoHighLevel contact' },
-    value: { type: 'number', description: 'system price in dollars, if known' }, stage: { type: 'string', description: 'stage name in the Installation pipeline; leave out for the first stage' }
+    value: { type: 'number', description: 'system price in dollars, if known' }, stage: { type: 'string', description: 'stage name in the Installation pipeline; leave out for the first stage' },
+    features: { type: 'string', description: 'the opportunity’s Features field: a short system description, e.g. "6.6 kW solar + 10 kWh battery (Sigenergy)"' },
+    address: { type: 'string', description: 'the opportunity’s Address field: the site address in one line (street, suburb, state, postcode)' }
   }, required: ['customer_name'] },
   async describe(i) {
     let p; try { p = await ghlPlanCreate(i); } catch (e) { return ghlCantDo(e); }
@@ -842,8 +881,9 @@ tool({
     return { title: 'Create an opportunity in GoHighLevel', lines: [
       'Customer: ' + p.name,
       c ? 'Contact: existing (' + [c.name, c.email, c.phone].filter(Boolean).join(', ') + ')' : 'Contact: new contact will be created (' + [i.email, i.phone].filter(Boolean).join(', ') + ')',
-      'Pipeline: ' + p.pipe.name, 'Stage: ' + p.stage.name, 'Value: ' + (p.value ? ghlAud(p.value) : 'not set')
-    ] };
+      'Pipeline: ' + p.pipe.name, 'Stage: ' + p.stage.name, 'Value: ' + (p.value ? ghlAud(p.value) : 'not set'),
+      p.features ? 'Features: ' + p.features : null, p.address ? 'Address: ' + p.address : null
+    ].filter(Boolean) };
   },
   async run(i) {
     const p = await ghlPlanCreate(i);
@@ -856,10 +896,57 @@ tool({
       contactId = (c.contact && c.contact.id) || c.id; newContact = true;
       if (!contactId) throw new Error('GoHighLevel didn’t return the new contact, so no opportunity was made.');
     }
-    const body = { locationId: process.env.GHL_LOCATION_ID, pipelineId: p.pipe.id, pipelineStageId: p.stage.id, name: p.name, status: 'open', contactId, ...(p.value ? { monetaryValue: p.value } : {}) };
+    const fields = await ghlOppFieldsBody(p);
+    const body = { locationId: process.env.GHL_LOCATION_ID, pipelineId: p.pipe.id, pipelineStageId: p.stage.id, name: p.name, status: 'open', contactId, ...(p.value ? { monetaryValue: p.value } : {}), ...(fields.customFields.length ? { customFields: fields.customFields } : {}) };
     const d = await ghl('/opportunities/', { method: 'POST', body: JSON.stringify(body) });
     const o = d && (d.opportunity || d);
-    return { created: true, opportunity_id: o && o.id, name: p.name, pipeline: p.pipe.name, stage: p.stage.name, value: p.value, contact_id: contactId, new_contact: newContact };
+    return { created: true, opportunity_id: o && o.id, name: p.name, pipeline: p.pipe.name, stage: p.stage.name, value: p.value, contact_id: contactId, new_contact: newContact,
+      ...(p.features ? { features: p.features } : {}), ...(p.address ? { address: p.address } : {}),
+      ...(fields.missing.length ? { not_set: fields.missing.join(' and ') + ': no such opportunity field in GoHighLevel yet' } : {}), ...(fields.note ? { note: fields.note } : {}) };
+  }
+});
+
+// Works out an update to an existing opportunity's Value, Features and Address (and name), without changing anything.
+async function ghlPlanUpdate(i) {
+  const o = await ghlGetOpp(i.opportunity_id);
+  const value = i.value == null || i.value === '' ? null : ghlMoney(i.value);
+  if (i.value != null && i.value !== '' && !value) throw new Error('"' + i.value + '" isn’t a dollar amount. Nothing was changed.');
+  const want = { name: String(i.name || '').trim(), features: String(i.features || '').trim(), address: String(i.address || '').trim() };
+  if (!value && !want.name && !want.features && !want.address) throw new Error('Say what to change: value, features, address or name. Nothing was changed.');
+  const now = await ghlOppFieldValues(o);
+  return { o, value, ...want, now, customer: (o.contact && o.contact.name) || o.name };
+}
+// Sets Value, Features, Address and/or name on an existing opportunity (used by the tool and when a proposal is signed in Pylon).
+// → { updated, opportunity_id, changed: [...], not_set?, note? }
+export async function ghlUpdateOpp(id, { value, features, address, name }) {
+  const fields = await ghlOppFieldsBody({ features, address });
+  const body = { ...(value ? { monetaryValue: value } : {}), ...(name ? { name } : {}), ...(fields.customFields.length ? { customFields: fields.customFields } : {}) };
+  if (Object.keys(body).length) await ghl('/opportunities/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) });
+  const changed = [value && 'value', name && 'name'].concat(fields.set).filter(Boolean);
+  return { updated: changed.length > 0, opportunity_id: id, changed,
+    ...(fields.missing.length ? { not_set: fields.missing.join(' and ') + ': no such opportunity field in GoHighLevel yet' } : {}), ...(fields.note ? { note: fields.note } : {}) };
+}
+tool({
+  name: 'ghl_update_opportunity', group: 'ghl', action: true,
+  description: 'Fill in or change an existing GoHighLevel opportunity’s Value (system price incl GST), Features (short system description, e.g. "6.6 kW solar + 10 kWh battery (Sigenergy)"), Address (site address in one line: street, suburb, state, postcode) and/or its name. Only what you give is changed. The welcome email uses Features and Address. Find the opportunity id with ghl_search_opportunities first. To move stage use ghl_move_opportunity_stage.',
+  input_schema: { type: 'object', properties: {
+    opportunity_id: { type: 'string' }, value: { type: 'number', description: 'system price in dollars incl GST' },
+    features: { type: 'string' }, address: { type: 'string' }, name: { type: 'string', description: 'new opportunity name; leave out to keep it' }
+  }, required: ['opportunity_id'] },
+  async describe(i) {
+    let p; try { p = await ghlPlanUpdate(i); } catch (e) { return ghlCantDo(e); }
+    const was = (v) => ' (now: ' + (v || 'empty') + ')';
+    return { title: 'Update a GoHighLevel opportunity', lines: [
+      'Customer: ' + p.customer,
+      p.name ? 'Name: ' + p.name + was(p.o.name) : null,
+      p.value ? 'Value: ' + ghlAud(p.value) + was(p.o.monetaryValue ? ghlAud(+p.o.monetaryValue) : '') : null,
+      p.features ? 'Features: ' + p.features + was(p.now.features) : null,
+      p.address ? 'Address: ' + p.address + was(p.now.address) : null
+    ].filter(Boolean) };
+  },
+  async run(i) {
+    const p = await ghlPlanUpdate(i);
+    return { customer: p.customer, ...(await ghlUpdateOpp(p.o.id, p)) };
   }
 });
 
