@@ -1,7 +1,7 @@
 // Customer folders in Will's Google Drive follow the job. Everything lives inside "Customer Quotes":
 //   Customer Quotes › Quoted Jobs     – quotes (named "2026-11-10 Sarah Nguyen – 14 Grevillea Cres"); older ones may still sit loose in Customer Quotes
 //   Customer Quotes › Active Jobs     – signed jobs, each with Quote & bill, DNSP, CES & compliance, Photos and Invoices
-//   Customer Quotes › Completed Jobs  – finished jobs (DNSP commissioning to-do ticked)
+//   Customer Quotes › Completed Jobs  – finished jobs (invoice paid AND STCs lodged AND commissioning done)
 //  • signed: the customer's folder (already in Active Jobs, else the newest in Quoted Jobs or loose in Customer Quotes) moves
 //    into Active Jobs (or a new "<name> – <address>" folder is made there); missing subfolders are added and loose files go
 //    into Quote & bill

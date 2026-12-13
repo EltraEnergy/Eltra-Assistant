@@ -1463,9 +1463,10 @@ tool({
 // could be checked; otherwise Eltra's own record is used.
 const folderStatus = (x, where) => {
   const err = x.folderError ? 'Drive problem: ' + x.folderError + ' ' : '';
-  if (where) return err + 'in ' + where + (where === 'Active Jobs' ? ', moves to Completed Jobs when the DNSP commissioning to-do is ticked' : '');
+  const when = ', moves to Completed Jobs only when the invoice is paid AND the STCs are lodged AND commissioning is done' + (jobMissing(x).length ? ' (still needed: ' + jobMissing(x).join(', ') + ')' : '');
+  if (where) return err + 'in ' + where + (where === 'Active Jobs' ? when : '');
   return x.folderError ? 'Drive problem: ' + x.folderError + (x.folderId ? (x.folderDone ? ' (folder is in Completed Jobs)' : ' (folder is in Active Jobs)') : '')
-    : x.folderDone ? 'in Completed Jobs' : x.folderId ? 'in Active Jobs' + (x.commTodoId ? ', moves to Completed Jobs when the commissioning to-do is ticked' : '')
+    : x.folderDone ? 'in Completed Jobs' : x.folderId ? 'in Active Jobs' + when
     : 'no folder yet (none set up by Eltra and none with this customer’s name in Active Jobs)';
 };
 tool({

@@ -13,8 +13,8 @@
 //  • each morning, installs whose day has arrived (Eltra's jobs + Ethan's calendar) → "Send invoice to <customer>" and
 //    "Work out the GST on the <customer> job" for Ethan (Accounts, due on the install day, never doubled)
 //  • a job is signed → its newest quote folder (Customer Quotes › Quoted Jobs, or loose in Customer Quotes) moves into
-//    Customer Quotes › Active Jobs (with its subfolders); once the DNSP commissioning to-do is ticked, the folder moves into
-//    Customer Quotes › Completed Jobs (see jobfolders.mjs)
+//    Customer Quotes › Active Jobs (with its subfolders); once the invoice is paid AND the STCs are lodged AND commissioning
+//    is done, the folder moves into Customer Quotes › Completed Jobs (see jobfolders.mjs)
 //  • hourly, dated customer folders ("YYYY-MM-DD Name …") left loose in Customer Quotes (e.g. made automatically from a
 //    sales visit) move into Customer Quotes › Quoted Jobs; Active, Completed and Quoted Jobs themselves are left alone
 //  • every Monday morning → "Do payroll", every Saturday morning → "Do ServiceM8" (Ethan, Accounts, due that day)
@@ -590,7 +590,17 @@ export const runSiteProposals = () => runAs('will', async () => {
     Object.entries(old.seen || {}).forEach(([k, v]) => { if (/^[0-9a-f]{8}$/.test(v)) st.made[k] = v; });
     Object.assign(st.designAt, old.designAt || {});
   }
-  try { return await siteProposalTodos(st, { projects, gmail: true, deadline: started + 20000, fetches: 0, searches: 0 }); }
+  try {
+    const ctx = { projects, gmail: true, deadline: started + 20000, fetches: 0, searches: 0 };
+    const r = await siteProposalTodos(st, ctx);
+    // a finished sales visit from the last 2 weeks that still has no proposal to-do and no Pylon project gets one too
+    // (before, these were only mentioned in Will's morning brief, e.g. Simon in Ballan)
+    if (Date.now() < ctx.deadline) {
+      try { const m = await missedProposalTodos(st, ctx); r.missed = m.length; r.names = (r.names || []).concat(m); }
+      catch (e) { console.log('missed proposal to-dos failed', e.message); }
+    }
+    return r;
+  }
   finally { await store().setJSON(SITE_STATE, st); }
 });
 
@@ -627,6 +637,40 @@ async function siteMissedCheck(s, projects) {
   }
   s.siteMissed = { day: today, at: new Date().toISOString(), pylon: !!projects, items };
   if (items.length) console.log('sales visits with no proposal to-do or Pylon project:', items.map((x) => x.name || x.title).join(', '));
+}
+// Finished sales visits (last 14 days) the hourly proposal check didn't pick up (the title or booking wasn't clearly a
+// site appointment) and that have no proposal to-do and no Pylon project → a "Send Pylon proposal" to-do for Will, once
+// per visit (st.made; a deleted one isn't added again). → the to-dos' texts
+async function missedProposalTodos(st, ctx) {
+  const q = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', timeMin: melbDayStart(-14).toISOString(), timeMax: new Date().toISOString(), maxResults: '250' });
+  const ev = await g(CAL + '/events?' + q);
+  const todos = await loadTodos(), out = [];
+  for (const e of ev.items || []) {
+    if (st.made[e.id] || !e.start || !e.start.dateTime || !e.end || !e.end.dateTime || Date.parse(e.end.dateTime) > Date.now()) continue;
+    let appt = siteAppointment(e) || salesVisit(e);
+    if (!appt) {
+      const title = String(e.summary || '').trim();
+      if (!title || e.status === 'cancelled' || (e.eventType && e.eventType !== 'default') || NOT_SITE.test(title) || NOT_SALES.test(title)) continue;
+      if ((e.attendees || []).some((a) => a.self && a.responseStatus === 'declined')) continue;
+      if (!SALES_VISIT.test(title + ' ' + (e.description || ''))) continue;
+      appt = { name: '', title, address: String(e.location || '').trim() };
+    }
+    const label = appt.name || appt.title || e.summary || 'sales visit';
+    if (hasProposalTodo(todos.items, e.id, appt.name)) { st.made[e.id] = 'had one'; continue; }
+    if (ctx.projects && pylonFor(ctx.projects, appt.name || appt.title, appt.address)) { st.made[e.id] = 'in Pylon'; continue; }
+    if (!ctx.projects) continue;   // couldn't check Pylon: try again next hour
+    const day = new Date(e.start.dateTime).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' });
+    const when = new Date(e.start.dateTime).toLocaleString('en-AU', { timeZone: 'Australia/Melbourne', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+    const real = looksAddress(appt.address || '');
+    const note = ['Sales visit ' + when + ': "' + (e.summary || '') + '"', 'Eltra found no proposal to-do and no Pylon project for this visit, so added this one.',
+      'Phone: ' + (appt.phone || 'not in the booking'), 'Email: ' + (appt.email || 'not in the booking'),
+      appt.address ? (real ? 'Address: ' : 'Address needs confirming: ') + appt.address : 'Address needs confirming: the booking has no address.'].join('\n');
+    const t = await addTodo({ owner: 'will', section: SEND_SECTION, text: (appt.name ? 'Send Pylon proposal to ' + appt.name : 'Send Pylon proposal for "' + label + '"') + ' (' + (real ? appt.address : 'address to confirm') + ')', due: day, ref: label + ' · auto', note,
+      meta: { kind: 'siteproposal', customer: label, address: appt.address || '', email: appt.email || '', phone: appt.phone || '', day, eventId: e.id, addressToConfirm: !real, missed: true } });
+    todos.items.push(t); st.made[e.id] = t.id; out.push(t.text);
+    if (Date.now() > ctx.deadline) break;
+  }
+  return out;
 }
 // A few lines for Will's morning brief from today's check (dropping any that have since got a proposal to-do).
 export async function siteMissedBrief() {
@@ -842,11 +886,12 @@ async function cesCleanUp(groups) {
   }
   return removed;
 }
-// install day → the CES to-do for each customer whose last install day has arrived (in the last 3 days)
+// install day → the CES to-do for each customer whose last install day has arrived (in the last 14 days, so a job
+// installed before the audit update, or merged from Day 1 / Day 2 since, still gets one)
 async function cesTodos(groups, today, inDays, added) {
   let items = null;
   for (const [k, grp] of groups) {
-    if (grp.day > today || grp.day < inDays(-3) || grp.jobs.every((j) => j.flags && j.flags.ces)) continue;
+    if (grp.day > today || grp.day < inDays(-14) || grp.jobs.every((j) => j.flags && j.flags.ces)) continue;
     items = items || (await loadTodos()).items;
     const mine = items.filter((t) => CES_RE.test(t.text || '') && cesKeyOf(t) === k);
     const open = mine.find((t) => !t.done);
@@ -906,6 +951,29 @@ async function jobSteps(jb, ctx) {
     const st = stockTodoFor(items, jb);
     if (st && !st.done && / – deposit not yet received$/.test(st.text || '')) { const text = st.text.replace(/ – deposit not yet received$/, ''); await updateTodo(st.id, { text }); st.text = text; }
   }
+  const day = jb.installDate, signed = !!(jb.projectId && !jb.unsigned), recent = day ? day >= melbToday(-30) : (!jb.signedAt || Date.now() - Date.parse(jb.signedAt) < 120 * 864e5);
+  // deposit (Will): every signed job still under way with no deposit date and no deposit to-do gets one, due 2 days
+  // after signing (today if that has passed). Catches jobs signed before this was added, or signed while a run failed.
+  if (signed && !jb.depositReceived && !fl.deposit && recent && !jobComplete(jb)) {
+    if (!stepTodos(items, 'deposit', jb).length) {
+      const due2 = jb.signedAt ? dayAfter(new Date(jb.signedAt).toLocaleDateString('en-CA', { timeZone: 'Australia/Melbourne' }), 2) : today;
+      await add({ owner: 'will', section: 'Accounts', text: depositText(jb.name), due: due2 < today ? today : due2, meta: { kind: 'deposit', customer: jb.name },
+        note: 'Tick this once the deposit is in (Eltra saves the date on the job). If the job needs the Solar Victoria rebate or finance, tick those on the job in Signed jobs.' });
+    }
+    fl.deposit = true;
+  }
+  // final invoice (Ethan): on the last install day, "Send final invoice to <customer>", due the next day (today when that
+  // has passed, for jobs installed before this was added, e.g. last week). Once per job; the morning install check
+  // (installInvoiceCheck) sees this one and doesn't add another.
+  if (day && day <= today && day >= melbToday(-30) && !jb.invoiceSent && !jobComplete(jb) && fl.invoice !== day) {
+    if (!stepTodos(items, 'invoice', jb).some((t) => !t.done || !t.meta || !t.meta.installDate || t.meta.installDate >= day)) {
+      const due1 = dayAfter(day, 1);
+      await add({ owner: 'ethan', section: 'Accounts', text: invoiceText(jb.name), due: due1 < today ? today : due1,
+        note: 'Installed ' + (jb.installStart && jb.installStart !== day ? jb.installStart + ' to ' : '') + day + '. Tick this once the final invoice is sent (Eltra saves the date and chases payment 7 days later if it isn’t paid).',
+        meta: { kind: 'installinvoice', customer: jb.name, installDate: day, from: 'jobs' } });
+    }
+    fl.invoice = day;
+  }
   // stock (Ethan): signed with the deposit in, or the install date confirmed (not a calendar guess), whichever comes first
   const confirmed = jb.installDate && jb.installDate > today && (jb.installSource !== 'calendar' || (jb.projectId && !jb.unsigned));
   if (!fl.stock && ((jb.projectId && !jb.unsigned && jb.depositReceived) || confirmed)) {
@@ -918,8 +986,7 @@ async function jobSteps(jb, ctx) {
     fl.chasePay = jb.invoiceSent;
   }
   // no signed-off CES 3 days after the CES to-do (which is due the day after the last install day) → chase the inspector (Will)
-  const day = jb.installDate;
-  if (day && fl.ces && !jb.cesAt && !fl.cesChase && dayAfter(day, 4) <= today && day >= melbToday(-45) && !stepTodos(items, 'stc', jb).length) {
+  if (day && (fl.ces || stepTodos(items, 'ces', jb).length) && !jb.cesAt && !fl.cesChase && dayAfter(day, 4) <= today && day >= melbToday(-45) && !stepTodos(items, 'stc', jb).length) {
     if (!stepTodos(items, 'cesChase', jb).length) await add({ owner: 'will', section: CES_SECTION, text: 'Chase inspector for signed-off CES: ' + jb.name, due: today, note: 'Installed ' + day + '. No signed-off CES email has come in yet.', meta: { kind: 'ceschase', customer: jb.name, installDate: day } });
     fl.cesChase = true;
   }
@@ -968,6 +1035,138 @@ async function overdueAlerts(todos, today, added) {
   }
 }
 
+// ---- Job checks (process audit) ----
+// Reminders from each job's install date:
+//    install date confirmed (or signed with the deposit in) → Ethan orders the stock (lead time by brand, a week-before
+//    backstop) · last install day → Ethan sends the final invoice (due the next day) · day after the last install day →
+//    Will creates the CES (once per job) and sends it to the inspector · signed-off CES in (else 2 weeks after) → Will
+//    lodges the DNSP commissioning notice. Plus the money steps (jobSteps).
+// Runs near the start of each automations run (so a long Pylon or Gmail step can't cut it off), and from Will's
+// "Tidy & check jobs now" button in Signed jobs (runJobChecks). Changes the jobs in place (the caller saves them) and the
+// flags in s. → report lines: what was tidied, linked and added
+async function jobChecks(s, jobs, { google, started = Date.now(), force = false, added = [], manual = false }) {
+  const today = melbToday(0), inDays = (n) => melbToday(n), report = [], addedBefore = added.length;
+  // one job per customer: Day 1 / Day 2 and calendar-only installs merged, "Install" / "- Will & Ethan" taken off names,
+  // the Bob Smith test job removed. Runs every time (it's quick and changes nothing once tidy).
+  try { const m = mergeDuplicateJobs(jobs); if (m.length) { console.log('jobs tidied:', m.join('; ')); report.push(...m); } } catch (e) { console.log('merging jobs failed', e.message); report.push('merging jobs failed: ' + e.message); }
+  // switching over from the calendar-only version: jobs already under way don't get repeat reminders
+  if (!s.jobsInit) {
+    for (const jb of jobs.list) if (jb.installDate) jb.flags = { ...(jb.flags || {}), stock: true, ces: jb.installDate < inDays(-1), comm: jb.installDate < today };
+    s.jobsInit = true;
+  }
+  // Drive (hourly, and every time from the button): link jobs with no folder yet to the customer's folder already in
+  // Active Jobs, notice folders moved to Completed Jobs by hand, and make a job for each Active Jobs folder no job uses
+  // (customer name from the folder name, linked to its signed Pylon job when the name matches), so every job there is
+  // tracked through to Completed Jobs. Nothing in Drive is changed here.
+  if (google && google.connected && (manual || !s.folderLinkAt || Date.now() - Date.parse(s.folderLinkAt) > 55 * 60000)) {
+    try {
+      const rep = await jobFolderReport(jobs);
+      for (const [id, u] of Object.entries(rep.updates || {})) if (u.folderId) { const jb = jobs.list.find((j) => j.id === id); if (jb) report.push('linked ' + jb.name + ' to their folder (' + (u.folderFrom || 'Drive') + ')'); }
+      for (const f of rep.untracked || []) {
+        const name = folderCustomer(f.name); if (!name || !f.id) { report.push('Active Jobs folder "' + f.name + '" not tracked: no customer name in it'); continue; }
+        const m = signedMatch([], jobs, name);
+        const jb = upsertJob(jobs, { name: m ? m.name : name, projectId: m ? m.projectId : undefined });
+        if (jb.folderId) continue;
+        Object.assign(jb, { folderId: f.id, folderUrl: f.link, folderFrom: 'found in Active Jobs (untracked)' });
+        if (!jb.installDate) jb.flags = { stock: true, ces: true, comm: true, ...(jb.flags || {}) };   // an older job: no catch-up stock, CES or commissioning
+        console.log('Active Jobs folder now tracked as a job:', f.name);
+        report.push('Active Jobs folder "' + f.name + '" now tracked as ' + jb.name);
+      }
+      s.folderLinkAt = new Date().toISOString();
+    } catch (e) { console.log('linking job folders failed', e.message); report.push('Drive folders not checked: ' + e.message); }
+  }
+  // loose dated customer folders in Customer Quotes → Quoted Jobs (hourly; a Drive problem never stops the rest)
+  if (google && google.connected && !manual && (!s.quoteTidyAt || Date.now() - Date.parse(s.quoteTidyAt) > 55 * 60000)) {
+    s.quoteTidyAt = new Date().toISOString();
+    try { const r = await tidyLooseQuoteFolders(); if (r.moved.length) console.log('moved into Quoted Jobs:', r.moved.join(', ')); }
+    catch (e) { console.log('tidying Customer Quotes failed', e.message); }
+  }
+  // Process audit: money and compliance steps per job (see jobSteps). The to-dos are loaded once for every job.
+  let todos = null;
+  try { todos = await loadTodos(); } catch (e) { console.log('to-dos not loaded for job steps', e.message); report.push('to-dos not loaded: ' + e.message); }
+  // init: the very first run of the audit update only filled in dates from to-dos already ticked
+  const ctx = { today, added, todos, started, force, packs: 0, init: !s.auditInit };
+  // v2 (one-off): the first version skipped the inspector chaser for jobs already installed when it went live. Jobs
+  // installed in the last 3 weeks with no signed-off CES and no chaser yet get one now (Will asked for this).
+  if (todos && !s.auditV2) {
+    for (const jb of jobs.list) {
+      if (jb.closed || !jb.installDate || jb.cesAt || jb.installDate < inDays(-21) || !jb.flags || !jb.flags.cesChase) continue;
+      if (!stepTodos(todos.items, 'cesChase', jb).length) delete jb.flags.cesChase;
+    }
+    s.auditV2 = new Date().toISOString();
+  }
+  for (const jb of jobs.list) {
+    if (jb.closed) continue;
+    jb.flags = jb.flags || {};
+    if (todos) { try { await jobSteps(jb, ctx); } catch (e) { console.log('job steps failed', jb.name, e.message); report.push('job steps failed for ' + jb.name + ': ' + e.message); } }
+    // the job is finished (invoice paid, STCs lodged, commissioning done) → the customer folder moves from Active Jobs
+    // to Completed Jobs. Before the audit update it moved as soon as the commissioning to-do was ticked.
+    if (jb.folderId && !jb.folderDone && jobComplete(jb)) {
+      try { await jobFolderDone(jb.folderId); jb.folderDone = new Date().toISOString(); delete jb.folderError; report.push(jb.name + ' is complete: folder moved to Completed Jobs'); }
+      catch (e) { jb.folderError = String(e.message || e).slice(0, 300); console.log('moving folder to Completed Jobs failed', jb.name, e.message); }
+    }
+    const day = jb.installDate; if (!day) continue;
+    // backstop: a week before the install, make sure there's a stock order to-do, and an open one turns red
+    if (day > today && day <= inDays(7)) {
+      if (!jb.flags.stock) {
+        const t = await addTodo({ owner: 'ethan', section: 'Order stock', text: stockText(jb, day), due: stockDue(jb, day, today), ref: jb.name + ' · auto', meta: { kind: 'stock', customer: jb.name } });
+        added.push(t); if (todos) todos.items.push(t); jb.stockTodoId = t.id; jb.flags.stock = true; jb.flags.stockWeek = day;
+      } else if (jb.flags.stockWeek !== day && todos) {
+        const st = stockTodoFor(todos.items, jb);
+        if (st && !st.done) await updateTodo(st.id, { urgency: 'red', append_note: 'The install is on ' + day + ' and the stock still isn’t ordered.' });
+        jb.flags.stockWeek = day;
+      }
+    }
+    // DNSP commissioning (Will): as soon as the signed-off CES has arrived, else 2 weeks after the install
+    if (!jb.flags.comm && day <= today && (jb.cesAt || day <= inDays(-14))) {
+      const have = todos && stepTodos(todos.items, 'comm', jb).find((t) => !t.done || (t.meta && t.meta.installDate === day));
+      if (!have) {
+        const why = jb.cesAt ? 'signed-off CES received ' + jb.cesAt : 'installed ' + day + ', inspection should be done';
+        const pack = await commissioningPack(jb, ctx);
+        const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (' + why + ')', due: today, ref: jb.name + ' · auto',
+          note: pack.note, meta: { kind: 'commissioning', customer: jb.name, projectId: jb.projectId || '', installDate: day, cesNumber: jb.cesNumber || '' } });
+        added.push(ct); if (todos) todos.items.push(ct); jb.commTodoId = ct.id;
+      } else jb.commTodoId = jb.commTodoId || have.id;
+      jb.flags.comm = true;
+    }
+    // closed (off the Signed jobs list) only once it's complete (invoice paid, STCs lodged, commissioning done) and its
+    // folder has moved to Completed Jobs. Commissioning alone never closes a job.
+    if (jobComplete(jb) && (!jb.folderId || jb.folderDone) && day < inDays(-14)) { jb.closed = true; report.push(jb.name + ' closed: paid, STCs lodged and commissioned'); }
+  }
+  if (todos) s.auditInit = s.auditInit || new Date().toISOString();
+  // alerts: overdue commissioning, STC and final invoice to-dos; late install bookings and proposals
+  if (todos) { try { await overdueAlerts(todos, today, added); } catch (e) { console.log('overdue alerts failed', e.message); } }
+  // install day → one CES to-do per customer job, due the day after its last install day (a two-day job gets one, not two)
+  {
+    const groups = cesGroups(jobs);
+    if (!s.cesDeduped) {   // one-off: remove the doubled-up open CES to-dos from before
+      try { const r = await cesCleanUp(groups); s.cesDeduped = new Date().toISOString(); if (r.length) console.log('removed doubled-up CES to-dos:', r.join(' | ')); }
+      catch (e) { console.log('CES clean-up failed', e.message); }
+    }
+    try { await cesTodos(groups, today, inDays, added); } catch (e) { console.log('CES to-dos failed', e.message); }
+  }
+  report.push(...added.slice(addedBefore).filter((t) => t && t.text).map((t) => 'to-do added: ' + t.text + (t.owner === 'ethan' ? ' (for Ethan)' : '')));
+  return report;
+}
+// Will's "Tidy & check jobs now" button (Signed jobs panel): the job checks on their own, straight away, with a report of
+// what was done and what each open job still needs. Runs as Will (his Drive and to-dos), like the scheduled run.
+export const runJobChecks = () => runAs('will', async () => {
+  const s = (await store().get(STATE, { type: 'json' })) || {};
+  const google = await googleStatus().catch(() => ({ connected: false }));
+  const jobs = await loadJobs();
+  LEADS = ((await loadPrefs().catch(() => null)) || {}).leadTimes || {};
+  const report = await jobChecks(s, jobs, { google, started: Date.now(), force: false, manual: true });
+  try { await syncPreApprovals(jobs); } catch (e) { console.log('DNSP pre-approval due dates failed', e.message); }
+  await mergeFreshJobs(jobs);
+  await saveJobs(jobs);
+  // save only the job-check flags, on top of the newest state (an automations run may be going at the same time)
+  const cur = (await store().get(STATE, { type: 'json' })) || {};
+  for (const k of ['jobsInit', 'auditInit', 'auditV2', 'cesDeduped', 'folderLinkAt']) if (s[k] !== undefined) cur[k] = s[k];
+  await store().setJSON(STATE, cur);
+  const jobsNow = jobs.list.filter((j) => !j.closed).map((j) => ({ name: j.name, install: j.installDate || 'not set', missing: jobMissing(j), deposit: j.depositReceived || '', folder: !!j.folderId }));
+  return { report: report.length ? report : ['Nothing needed changing: the jobs are tidy and every to-do is already there.'], jobs: jobsNow, drive: !!google.connected };
+});
+
 // Always run as Will: these jobs use his Gmail and calendar, even when Ethan's dashboard is what triggered the check.
 export const runAutomations = (opts = {}) => runAs('will', () => automationsAsWill(opts));
 async function automationsAsWill({ force = false } = {}) {
@@ -982,6 +1181,14 @@ async function automationsAsWill({ force = false } = {}) {
 
   // 0. Weekly repeating to-dos (done first so a Pylon or Google hiccup later can't hold them up)
   try { added.push(...(await weeklyTodos(s))); } catch (e) { console.log('weekly to-dos failed', e.message); }
+
+  // 0b. Job checks (process audit): tidy the jobs, link Active Jobs folders, and the deposit, stock, invoice, CES and
+  //     commissioning steps. Done near the start and saved straight away, so a long Pylon or Gmail step later in the run
+  //     can't cut them off (before, they ran last and often never got saved).
+  if (!first) {
+    try { await jobChecks(s, jobs, { google, started, force, added }); await mergeFreshJobs(jobs); await saveJobs(jobs); }
+    catch (e) { console.log('job checks failed', e.message); }
+  }
 
   if (pylonReady()) {
     // newest projects (last ~60): enough for a small team
@@ -1113,105 +1320,12 @@ async function automationsAsWill({ force = false } = {}) {
     catch (e) { console.log('install invoice check failed', e.message); }
   }
 
-  // 2. Reminders from each job's install date:
-  //    install date confirmed (or signed with the deposit in) → Ethan orders the stock (lead time by brand, a week-before
-  //    backstop) · day after the last install day → Will creates the CES (once per job) and sends it to the inspector ·
-  //    signed-off CES in (else 2 weeks after) → Will lodges the DNSP commissioning notice. Plus the money steps (jobSteps).
-  {
-    const today = melbToday(0), inDays = (n) => melbToday(n);
-    // one job per customer: Day 1 / Day 2 and calendar-only installs merged, the Bob Smith test job removed
-    try { const m = mergeDuplicateJobs(jobs); if (m.length) console.log('jobs tidied:', m.join('; ')); } catch (e) { console.log('merging jobs failed', e.message); }
-    // switching over from the calendar-only version: jobs already under way don't get repeat reminders
-    if (!s.jobsInit) {
-      for (const jb of jobs.list) if (jb.installDate) jb.flags = { ...(jb.flags || {}), stock: true, ces: jb.installDate < inDays(-1), comm: jb.installDate < today };
-      s.jobsInit = true;
-    }
-    // jobs with no Drive folder yet (signed before Eltra moved folders, or moved into Active Jobs by hand): hourly, link the
-    // customer's folder already in Active Jobs so it can move to Completed Jobs later, and notice folders moved to Completed
-    // Jobs by hand. Nothing in Drive is changed here.
-    // Folders in Active Jobs that no job uses become jobs of their own (customer name from the folder name, linked to its
-    // signed Pylon project when the name matches), so they get tracked through to Completed Jobs.
-    if (google.connected && !first
-      && (!s.folderLinkAt || Date.now() - Date.parse(s.folderLinkAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 8000)) {
-      s.folderLinkAt = new Date().toISOString();
-      try {
-        const rep = await jobFolderReport(jobs);
-        for (const f of rep.untracked || []) {
-          const name = folderCustomer(f.name); if (!name || !f.id) continue;
-          const m = signedMatch(signedList, jobs, name);
-          const jb = upsertJob(jobs, { name: m ? m.name : name, projectId: m ? m.projectId : undefined });
-          if (jb.folderId) continue;
-          Object.assign(jb, { folderId: f.id, folderUrl: f.link, folderFrom: 'found in Active Jobs (untracked)' });
-          if (!jb.installDate) jb.flags = { stock: true, ces: true, comm: true, ...(jb.flags || {}) };   // an older job: no catch-up reminders
-          console.log('Active Jobs folder now tracked as a job:', f.name);
-        }
-      } catch (e) { console.log('linking job folders failed', e.message); }
-    }
-    // loose dated customer folders in Customer Quotes → Quoted Jobs (hourly; a Drive problem never stops the rest)
-    if (google.connected && (!s.quoteTidyAt || Date.now() - Date.parse(s.quoteTidyAt) > 55 * 60000) && Date.now() - started < (force ? 15000 : 8000)) {
-      s.quoteTidyAt = new Date().toISOString();
-      try { const r = await tidyLooseQuoteFolders(); if (r.moved.length) console.log('moved into Quoted Jobs:', r.moved.join(', ')); }
-      catch (e) { console.log('tidying Customer Quotes failed', e.message); }
-    }
-    // Process audit: money and compliance steps per job (see jobSteps below). Loaded once for every job.
-    let todos = null;
-    try { todos = await loadTodos(); } catch (e) { console.log('to-dos not loaded for job steps', e.message); }
-    // init: the first run of this update only fills in dates from to-dos already ticked, so old jobs don't get a flood of
-    // payment and inspector chasers
-    const ctx = { today, added, todos, started, force, packs: 0, init: !s.auditInit && !first };
-    for (const jb of jobs.list) {
-      if (jb.closed) continue;
-      jb.flags = jb.flags || {};
-      if (todos) { try { await jobSteps(jb, ctx); } catch (e) { console.log('job steps failed', jb.name, e.message); } }
-      const day = jb.installDate; if (!day) continue;
-      // the job is finished (invoice paid, STCs lodged, commissioning done) → the customer folder moves from Active Jobs
-      // to Completed Jobs. Before this update it moved as soon as the commissioning to-do was ticked.
-      if (jb.folderId && !jb.folderDone && jobComplete(jb)) {
-        try { await jobFolderDone(jb.folderId); jb.folderDone = new Date().toISOString(); delete jb.folderError; }
-        catch (e) { jb.folderError = String(e.message || e).slice(0, 300); console.log('moving folder to Completed Jobs failed', jb.name, e.message); }
-      }
-      if (first) { jb.flags = { stock: true, ces: day < inDays(-1), comm: day <= inDays(-14) }; continue; }
-      // backstop: a week before the install, make sure there's a stock order to-do, and an open one turns red
-      if (day > today && day <= inDays(7)) {
-        if (!jb.flags.stock) {
-          const t = await addTodo({ owner: 'ethan', section: 'Order stock', text: stockText(jb, day), due: stockDue(jb, day, today), ref: jb.name + ' · auto', meta: { kind: 'stock', customer: jb.name } });
-          added.push(t); jb.stockTodoId = t.id; jb.flags.stock = true; jb.flags.stockWeek = day;
-        } else if (jb.flags.stockWeek !== day && todos) {
-          const st = stockTodoFor(todos.items, jb);
-          if (st && !st.done) await updateTodo(st.id, { urgency: 'red', append_note: 'The install is on ' + day + ' and the stock still isn’t ordered.' });
-          jb.flags.stockWeek = day;
-        }
-      }
-      // DNSP commissioning (Will): as soon as the signed-off CES has arrived, else 2 weeks after the install
-      if (!jb.flags.comm && day <= today && (jb.cesAt || day <= inDays(-14))) {
-        const why = jb.cesAt ? 'signed-off CES received ' + jb.cesAt : 'installed ' + day + ', inspection should be done';
-        const pack = await commissioningPack(jb, ctx);
-        const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (' + why + ')', due: today, ref: jb.name + ' · auto',
-          note: pack.note, meta: { kind: 'commissioning', customer: jb.name, projectId: jb.projectId || '', installDate: day, cesNumber: jb.cesNumber || '' } });
-        added.push(ct); jb.commTodoId = ct.id;
-        jb.flags.comm = true;
-      }
-      // closed (off the list) once it's complete and its folder has moved; very old jobs close anyway
-      if (jb.flags.comm && day < inDays(-60) && (!jb.folderId || jb.folderDone) && (jobComplete(jb) || day < inDays(-180))) jb.closed = true;
-    }
-    if (todos) s.auditInit = s.auditInit || new Date().toISOString();
-    // alerts: overdue commissioning, STC and final invoice to-dos; late install bookings and proposals
-    if (!first && todos) { try { await overdueAlerts(todos, today, added); } catch (e) { console.log('overdue alerts failed', e.message); } }
-    // install day → one CES to-do per customer job, on its last install day (a two-day job gets one, not two)
-    if (!first) {
-      const groups = cesGroups(jobs);
-      if (!s.cesDeduped) {   // one-off: remove the doubled-up open CES to-dos from before
-        try { const r = await cesCleanUp(groups); s.cesDeduped = new Date().toISOString(); if (r.length) console.log('removed doubled-up CES to-dos:', r.join(' | ')); }
-        catch (e) { console.log('CES clean-up failed', e.message); }
-      }
-      try { await cesTodos(groups, today, inDays, added); } catch (e) { console.log('CES to-dos failed', e.message); }
-    }
-    // DNSP pre-approval due dates follow the install date (set from the calendar, job_install_date, the dashboard or a
-    // customer confirmation, and moved when it moves)
-    try { await syncPreApprovals(jobs); } catch (e) { console.log('DNSP pre-approval due dates failed', e.message); }
-    await mergeFreshJobs(jobs);   // keep dates edited in the dashboard (and CESs noted) while this run was going
-    await saveJobs(jobs);
-  }
+  // 2. The job checks ran at the start of this run (see jobChecks). Here: DNSP pre-approval due dates follow the install
+  //    date (set from the calendar, job_install_date, the dashboard or a customer confirmation, and moved when it moves),
+  //    then the jobs are saved with anything this run changed.
+  try { await syncPreApprovals(jobs); } catch (e) { console.log('DNSP pre-approval due dates failed', e.message); }
+  await mergeFreshJobs(jobs);   // keep dates edited in the dashboard (and CESs noted) while this run was going
+  await saveJobs(jobs);
 
   // Monday morning summary email (once a week)
   try { await sendWeeklySummaries(s); } catch {}

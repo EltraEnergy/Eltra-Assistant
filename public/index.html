@@ -383,6 +383,10 @@
   .tdraft { font: inherit; font-size: 12.5px; font-weight: 700; color: var(--blue); background: var(--blue-soft); border: 0; border-radius: 999px; padding: 4px 10px; margin-right: 6px; cursor: pointer; }
   a.tdraft { display: inline-block; text-decoration: none; }
   /* Signed jobs panel (process audit) */
+  .sjtools { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 4px 0; }
+  .sjtools .vhint { text-align: left; }
+  .sjrep { margin: 8px 4px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13.5px; color: var(--dim); }
+  .sjrep ul { margin: 4px 0 0; padding-left: 18px; }
   .sj { list-style: none; margin: 0; padding: 0; }
   .sj > li { padding: 12px 4px; border-bottom: 1px solid var(--line); }
   .sj > li:last-child { border-bottom: 0; }
@@ -675,6 +679,8 @@
 
   <section class="hud" id="sjBox" aria-labelledby="sjH">
     <div class="hh"><h2 id="sjH">Signed jobs</h2><small id="sjStamp">Deposit, invoice and compliance dates</small></div>
+    <div class="sjtools" id="sjTools" hidden><button type="button" class="tdraft" id="sjCheck" title="Merge Day 1 / Day 2 jobs, link Active Jobs folders and add any missing deposit, invoice, CES and commissioning to-dos">Tidy &amp; check jobs now</button><span class="vhint" id="sjCheckMsg"></span></div>
+    <div class="sjrep" id="sjReport" hidden></div>
     <div class="hb" id="sjobs"><div class="skel"></div></div>
   </section>
 

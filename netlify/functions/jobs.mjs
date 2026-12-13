@@ -2,7 +2,10 @@
 // POST { name, date }: set or move a job's install date.
 // POST { action: 'update', id, deposit_received, invoice_sent, invoice_paid, stcs_lodged, commissioned, rebate_needed, finance_needed }:
 // the job's money and compliance dates and signing ticks (Signed jobs panel).
-import { json, guard, melbToday } from '../lib/util.mjs';
+// POST { action: 'check' } (Will only): "Tidy & check jobs now": the job checks straight away, with a report (see
+// runJobChecks in lib/automations.mjs).
+import { json, guard, melbToday, currentUser } from '../lib/util.mjs';
+import { runJobChecks } from '../lib/automations.mjs';
 import { loadJobs, saveJobs, setInstall, parseDay, syncPreApprovals, updateJobFields, jobTickTodos, jobMissing } from '../lib/jobs.mjs';
 const out = (j) => ({ ...j, missing: jobMissing(j) });
 export default async (req) => {
@@ -11,6 +14,10 @@ export default async (req) => {
     const d = await loadJobs();
     if (req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
+      if (b.action === 'check') {
+        if (currentUser() !== 'will') return json(403, { error: 'Only Will can run the job check.' });
+        return json(200, await runJobChecks());
+      }
       if (b.action === 'update') {
         const j = d.list.find((x) => x.id === b.id && !x.closed);
         if (!j) return json(400, { error: 'That job is no longer on the list.' });
