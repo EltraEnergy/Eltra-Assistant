@@ -606,6 +606,13 @@
   .whotabs button { font: inherit; font-size: 16px; font-weight: 700; color: var(--muted); background: none; border: 0; border-bottom: 3px solid transparent; padding: 12px 18px 10px; min-height: 48px; cursor: pointer; }
   .whotabs button:hover { color: var(--ink); }
   .whotabs button[aria-pressed="true"] { color: var(--blue); border-bottom-color: var(--blue); }
+  .tview { display: inline-flex; gap: 2px; padding: 3px; margin: 10px 0 8px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
+  .tview button { font: inherit; font-size: 14.5px; font-weight: 700; color: var(--muted); background: none; border: 0; border-radius: 9px; padding: 8px 14px; min-height: 40px; cursor: pointer; }
+  .tview button:hover { color: var(--ink); }
+  .tview button[aria-pressed="true"] { color: var(--blue); background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .tfilt select { width: auto; }
+  .tcoll .tsum { align-self: center; font-size: 13.5px; color: var(--muted); }
+  .tcoll .tsum .ob { font-size: 12.5px; font-weight: 700; color: #fff; background: var(--red); border-radius: 999px; padding: 1px 9px; margin-left: 6px; }
   .tlist > li.tgrp.main { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; padding: 2px 14px 6px; background: #FBFCFE; }
   .tlist > li.tgrp.main > .tgh { font-family: var(--head); font-size: 19px; min-height: 48px; }
   .tgh .ob { font-size: 12.5px; font-weight: 700; color: #fff; background: var(--red); border-radius: 999px; padding: 1px 9px; }
@@ -760,11 +767,12 @@
 
 </div>
 <div class="page" id="pg-todos" data-page="todos" hidden>
-  <div class="hello phead"><h1>To-dos</h1><p>Will’s and Ethan’s lists, by section. Red is urgent, yellow is soon, green can wait.</p></div>
+  <div class="hello phead"><h1>To-dos</h1><p>Will’s and Ethan’s lists, all in one list or by section. Red is urgent, yellow is soon, green can wait.</p></div>
   <section class="hud todo" data-fixed aria-labelledby="todoH">
     <div class="hh"><h2 id="todoH">All to-dos <span class="impn" data-pcount></span></h2><small><button type="button" class="copy" id="todoEditSec">Edit sections</button></small></div>
     <div class="whotabs" id="todoWho" role="group" aria-label="Whose to-dos"><button type="button" data-who="will" aria-pressed="false">Will</button><button type="button" data-who="ethan" aria-pressed="false">Ethan</button><button type="button" data-who="all" aria-pressed="false">Everyone</button></div>
     <div class="hb">
+      <div class="tview" id="todoView" role="group" aria-label="How to show the to-dos"><button type="button" data-view="flat" aria-pressed="true">All in one list</button><button type="button" data-view="grouped" aria-pressed="false">By section</button></div>
       <div class="ttabs" id="todoTabs" role="group" aria-label="To-do sections"></div>
       <div class="ttabs tsubs" id="todoSubs" role="group" aria-label="Sub-sections" hidden></div>
       <form class="tadd" id="todoForm">
@@ -774,7 +782,12 @@
         <label><span class="sr">Due date (optional)</span><input type="date" id="todoDue"></label>
         <button class="btn" type="submit">Add</button>
       </form>
-      <div class="tcoll"><button type="button" class="copy" id="todoShowDone" aria-pressed="false">Show done</button><button type="button" class="copy" id="todoCollapse">Collapse all</button><button type="button" class="copy" id="todoExpand">Expand all</button></div>
+      <div class="tadd tfilt" id="todoFilt" role="search" hidden>
+        <label class="grow"><span class="sr">Search to-dos</span><input type="search" id="todoQ" placeholder="Search to-dos…" autocomplete="off"></label>
+        <label><span class="sr">Section filter</span><select id="todoSecF"></select></label>
+        <label><span class="sr">Sort</span><select id="todoSort"><option value="urgency">Sort: urgency</option><option value="due">Sort: due date</option><option value="section">Sort: section</option></select></label>
+      </div>
+      <div class="tcoll"><button type="button" class="copy" id="todoShowDone" aria-pressed="false">Show done</button><button type="button" class="copy" id="todoCollapse">Collapse all</button><button type="button" class="copy" id="todoExpand">Expand all</button><span class="tsum" id="todoSum" hidden></span></div>
       <ul class="tlist" id="todoList" aria-live="polite"></ul>
       <p class="note err" id="todoErr" role="alert" hidden></p>
     </div>
