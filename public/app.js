@@ -1702,6 +1702,10 @@
   // ================= to-do list =================
   var todos = { sections: [], items: [] }, todoTab = load('eltra-todo-tab', 'All') || 'All', showDone = false, todoWho = 'mine', todoKeys = [];
   todoTab = String(todoTab).replace(/^(\*?)DNSP\b/i, '$1Grid & Compliance');   // the DNSP sections are now Grid & Compliance: keep a saved button picked
+  // "All in one list" (flat, the default) or "By section" (grouped); the flat list's section filter and sort. Remembered on this device.
+  var todoView = load('eltra-todo-view', 'flat') === 'grouped' ? 'grouped' : 'flat';
+  var todoSecF = String(load('eltra-todo-filter', 'All') || 'All'), todoSort = load('eltra-todo-sort', 'urgency'), todoQ = '';
+  if (['urgency', 'due', 'section'].indexOf(todoSort) < 0) todoSort = 'urgency';
   function mine(x) { return !x.owner || x.owner === me.user || x.owner === 'both'; }
   var OWNER = { will: 'Will', ethan: 'Ethan', both: 'Both' };
   function todoDueText(d) {
@@ -1750,7 +1754,10 @@
     var forWho = function (x) { return todoWho === 'all' || (todoWho === 'mine' ? mine(x) : !x.owner || x.owner === todoWho || x.owner === 'both'); };
     var count = function (tab) { return todos.items.filter(function (x) { return !x.done && forWho(x) && tabHas(tab, x); }).length; };
     if (!tabExists(todoTab)) todoTab = 'All';
-    var groups = todoGroups();
+    if (!tabExists(todoSecF)) todoSecF = 'All';
+    var groups = todoGroups(), flat = todoView === 'flat';
+    // in the one list, the section filter dropdown picks the sections (the section buttons are for "By section")
+    var selTab = flat ? todoSecF : todoTab;
     // section buttons along the top, each with its open count; "All" first shows every open to-do in one list
     var chip = function (into, label, tab, on) {
       var b = document.createElement('button'), n = count(tab); b.type = 'button';
@@ -1765,7 +1772,7 @@
     groups.forEach(function (g) { chip(tabs, g.name, g.subs ? '*' + g.name : g.name, selParent(g)); });
     // Grid & Compliance / Quoting: their sub-section titles show under the row only while the parent is selected (fixed Grid & Compliance order)
     var subs = $('todoSubs'), pg = groups.filter(function (g) { return g.subs && selParent(g); })[0];
-    subs.textContent = ''; subs.hidden = !pg;
+    subs.textContent = ''; subs.hidden = !pg || flat; tabs.hidden = flat;
     if (pg) {
       subs.setAttribute('aria-label', pg.name + ' sub-sections');
       chip(subs, 'All ' + pg.name, '*' + pg.name, todoTab === '*' + pg.name);
@@ -1778,10 +1785,27 @@
       if (g.subs) { into = document.createElement('optgroup'); into.label = g.name; sel.appendChild(into); }
       g.secs.forEach(function (sname) { var o = document.createElement('option'), p = secParts(sname); o.value = sname; o.textContent = g.subs ? (p ? p.sub : 'General') : sname; into.appendChild(o); });
     });
-    var inTabSecs = todos.sections.filter(function (sname) { return tabHas(todoTab, { section: sname }); });
-    sel.value = inTabSecs.indexOf(cur) >= 0 ? cur : todoTab !== 'All' && todoTab.charAt(0) !== '*' ? todoTab : (inTabSecs[0] || todos.sections[0]);
-    var inTab = todos.items.filter(function (x) { return forWho(x) && tabHas(todoTab, x); });
+    var inTabSecs = todos.sections.filter(function (sname) { return tabHas(selTab, { section: sname }); });
+    sel.value = inTabSecs.indexOf(cur) >= 0 ? cur : selTab !== 'All' && selTab.charAt(0) !== '*' ? selTab : (inTabSecs[0] || todos.sections[0]);
+    // the one list's section filter: every section (sub-sections under their parent), each with its open count
+    var sf = $('todoSecF'); sf.textContent = '';
+    var opt = function (into, label, tab) { var o = document.createElement('option'), n = count(tab); o.value = tab; o.textContent = label + (n ? ' (' + n + ')' : ''); into.appendChild(o); };
+    opt(sf, 'All sections', 'All');
+    groups.forEach(function (g) {
+      if (!g.subs) { opt(sf, g.name, g.name); return; }
+      var og = document.createElement('optgroup'); og.label = g.name; sf.appendChild(og);
+      opt(og, 'All ' + g.name, '*' + g.name);
+      g.secs.forEach(function (sname) { var p = secParts(sname); opt(og, p ? p.sub : 'General', sname); });
+    });
+    sf.value = todoSecF;
+    // search (one list only): every word has to be in the text, note, reference, section or who it's for
+    var words = flat ? todoQ.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    var hit = function (x) { var hay = [x.text, x.note, x.ref, x.section, OWNER[x.owner]].join(' ').toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); };
+    var inTab = todos.items.filter(function (x) { return forWho(x) && tabHas(selTab, x) && hit(x); });
     $('todoWho').querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.who === todoWho); });
+    $('todoView').querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.view === todoView ? 'true' : 'false'); });
+    $('todoFilt').hidden = !flat; $('todoSort').value = todoSort;
+    $('todoCollapse').hidden = flat; $('todoExpand').hidden = flat;
     // most urgent first (red, yellow, green, then no rating), then by due date (earliest, so overdue, first), then oldest first
     var urank = function (x) { var u = todoUrgency(x); return u ? URG[u].rank : 3; };
     var open = inTab.filter(function (x) { return !x.done; }).sort(function (a, b) { return urank(a) - urank(b) || ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : (a.createdAt || '') < (b.createdAt || '') ? -1 : 1); });
@@ -1792,7 +1816,22 @@
     // badge for anything overdue; ticked to-dos only show with "Show done".
     var list = $('todoList'); list.textContent = ''; todoKeys = [];
     var pick = function (arr, test) { return arr.filter(test); };
-    if (todoTab === 'All') {
+    var sum = $('todoSum'); sum.hidden = !flat;
+    if (flat) {
+      // "All in one list": every open to-do for this person in one list, the section as a small label on each row.
+      // Sort by urgency (red, yellow, green, none) then due date (overdue first) then newest; or due date only; or by section.
+      var dueKey = function (x) { return x.due || '9999'; };
+      var newest = function (a, b) { return (b.createdAt || '') < (a.createdAt || '') ? -1 : (b.createdAt || '') > (a.createdAt || '') ? 1 : 0; };
+      var byDue = function (a, b) { return dueKey(a) < dueKey(b) ? -1 : dueKey(a) > dueKey(b) ? 1 : newest(a, b); };
+      var byUrg = function (a, b) { return urank(a) - urank(b) || byDue(a, b); };
+      var secOrder = [].concat.apply([], groups.map(function (g) { return g.secs; }));
+      var srank = function (x) { var i = secOrder.indexOf(x.section); return i < 0 ? secOrder.length : i; };
+      var flatOpen = open.slice().sort(todoSort === 'due' ? byDue : todoSort === 'section' ? function (a, b) { return srank(a) - srank(b) || byUrg(a, b); } : byUrg);
+      flatOpen.concat(showDone ? done : []).forEach(function (it) { todoItem(list, it, true); });
+      if (!flatOpen.length && !(showDone && done.length)) list.innerHTML = '<li class="empty">' + (!todosLoaded ? 'Loading…' : words.length || selTab !== 'All' ? 'No open to-dos match.' : 'Nothing to do.') + '</li>';
+      var total = count('All'), over = flatOpen.filter(isOverdue).length;
+      sum.innerHTML = esc((flatOpen.length === total ? total : flatOpen.length + ' of ' + total) + ' open to-do' + (total === 1 ? '' : 's')) + (over ? '<span class="ob" title="Overdue">' + over + ' overdue</span>' : '');
+    } else if (todoTab === 'All') {
       var placed = {};
       groups.forEach(function (g) {
         var inG = function (x) { return g.secs.indexOf(x.section) >= 0; };
@@ -2033,6 +2072,10 @@
   $('todoCollapse').onclick = function () { todoKeys.forEach(function (k) { setShut(k, true); }); renderTodos(); };
   $('todoExpand').onclick = function () { todoKeys.forEach(function (k) { setShut(k, false); }); renderTodos(); };
   $('todoShowDone').onclick = function () { showDone = !showDone; renderTodos(); };
+  $('todoView').querySelectorAll('button').forEach(function (b) { b.onclick = function () { todoView = b.dataset.view; save('eltra-todo-view', todoView); renderTodos(); }; });
+  $('todoSecF').onchange = function () { todoSecF = this.value; save('eltra-todo-filter', todoSecF); renderTodos(); };
+  $('todoSort').onchange = function () { todoSort = this.value; save('eltra-todo-sort', todoSort); renderTodos(); };
+  $('todoQ').oninput = function () { todoQ = this.value; renderTodos(); };
   $('todoWho').querySelectorAll('button').forEach(function (b) { b.onclick = function () { todoWho = b.dataset.who; renderTodos(); }; });
   $('todoEditSec').onclick = function () {
     var v = prompt('Sections, separated by commas:', todos.sections.join(', '));
