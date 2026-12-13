@@ -648,6 +648,29 @@
     .stat { padding: 12px 14px; } .stat b { font-size: 30px; }
   }
   @media (max-width: 560px) { .imp .tt .itx small { white-space: normal; } .whotabs { padding: 0 8px; } .whotabs button { flex: 1; padding: 12px 8px 10px; } .hh { padding: 14px 16px; } .hb { padding: 4px 16px 16px; } }
+  /* Memory page */
+  .memform { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; align-items: end; padding-top: 12px; }
+  .memform label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .memform input, .memadd textarea, .memadd input[type=text], .memedit textarea, .memedit input { font: inherit; font-size: 15px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; box-sizing: border-box; width: 100%; }
+  .memgo { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+  .memgo .btn, .memaddr .btn { min-height: 40px; padding: 6px 14px; }
+  .memchk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+  .memadd { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .memaddr { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; } .memaddr input[type=text] { flex: 1 1 160px; width: auto; }
+  .memlist { list-style: none; margin: 0; padding: 0; }
+  .memlist > li { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+  .memlist > li:last-child { border-bottom: 0; }
+  .memlist > li.empty { color: var(--dim); }
+  .memlist .mm { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; color: var(--dim); margin-top: 3px; align-items: center; }
+  .memlist .mtag { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 8px; background: var(--blue-soft); color: var(--blue-deep); }
+  .memlist .mtag.pin { background: var(--yellow-soft); color: #7A5B00; } .memlist .mtag.imp { background: #FDE8E8; color: #9B1C1C; } .memlist .mtag.old { background: #EEF1F5; color: var(--muted); }
+  .memlist li.old > .mt { color: var(--dim); text-decoration: line-through; }
+  .memlist .mact { display: inline-flex; gap: 2px; flex-wrap: wrap; margin-left: auto; }
+  .memlist .mact .copy { margin: 0; }
+  .memlist .mk { font-weight: 700; color: var(--muted); }
+  .memedit { display: grid; gap: 6px; margin-top: 6px; } .memedit span { display: flex; gap: 6px; flex-wrap: wrap; } .memedit span input { flex: 1 1 140px; width: auto; }
+  .memh3 { margin: 16px 0 4px; font-size: 14px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  @media (max-width: 760px) { .memform { grid-template-columns: 1fr 1fr; } .memform label:first-child, .memform label:nth-child(2) { grid-column: 1 / -1; } }
 </style>
 </head>
 <body>
@@ -671,6 +694,7 @@
   <a class="navi" href="#/quotes" data-page="quotes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg><span>Quotes and follow-ups</span><b class="nb" id="nbQuotes"></b></a>
   <a class="navi" href="#/content" data-page="content"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg><span>Content schedule</span></a>
   <a class="navi" href="#/improve" data-page="improve"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg><span>Improvements</span><b class="nb" id="nbImprove"></b></a>
+  <a class="navi" href="#/memory" data-page="memory"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 0 0-5.8-1A3 3 0 0 0 4 8.5 3.5 3.5 0 0 0 5 15a3 3 0 0 0 4 3.7A3 3 0 0 0 12 20z"/><path d="M12 5a3 3 0 0 1 5.8-1A3 3 0 0 1 20 8.5 3.5 3.5 0 0 1 19 15a3 3 0 0 1-4 3.7A3 3 0 0 1 12 20z"/><path d="M12 5v15"/></svg><span>Memory</span></a>
   <a class="navi" href="#/settings" data-page="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>Settings</span></a>
   <p class="sfoot">Eltra Energy · Melbourne</p>
 </nav>
@@ -839,6 +863,41 @@
     </div>
   </section>
   <p class="note" id="impEmpty" hidden>No improvement ideas yet.</p>
+</div>
+<div class="page" id="pg-memory" data-page="memory" hidden>
+  <div class="hello phead"><h1>Memory</h1><p>Everything Eltra remembers: every chat, every action, summaries and facts.</p></div>
+  <section class="hud" data-fixed aria-labelledby="memSH">
+    <div class="hh"><h2 id="memSH">Search memory</h2><small><span id="memStamp"></span><button type="button" class="copy" id="memExport" title="Download everything Eltra remembers as a file">Export everything</button></small></div>
+    <div class="hb">
+      <form class="memform" id="memForm">
+        <label>Words<input type="search" id="memQ" placeholder="e.g. out of area, audit, deposit"></label>
+        <label>Customer<input type="text" id="memCust" placeholder="Name"></label>
+        <label>From<input type="date" id="memFrom"></label>
+        <label>To<input type="date" id="memTo"></label>
+        <span class="memgo"><button type="submit" class="btn sm">Search</button><button type="button" class="btn sm no" id="memTimeline" title="Everything about this customer in date order">Customer timeline</button><button type="button" class="btn sm no" id="memReset" hidden>Clear</button></span>
+      </form>
+      <p class="note err" id="memErr" role="alert" hidden></p>
+      <div id="memResults"></div>
+    </div>
+  </section>
+  <section class="hud" data-fixed aria-labelledby="memFH">
+    <div class="hh"><h2 id="memFH">Facts <span class="impn" id="memFCount"></span></h2><small><label class="memchk"><input type="checkbox" id="memShowOld"> Show superseded</label><button type="button" class="copy" id="memAddBtn">Add a fact</button></small></div>
+    <div class="hb">
+      <form class="memadd" id="memAdd" hidden>
+        <textarea id="memAddText" rows="2" maxlength="500" placeholder="One plain sentence, e.g. “The Jones lead in Geelong is out of our area.”"></textarea>
+        <span class="memaddr"><input type="text" id="memAddCust" placeholder="Customer (optional)"><input type="text" id="memAddTopic" placeholder="Topic (optional)"><label class="memchk"><input type="checkbox" id="memAddImp"> Important</label><button type="submit" class="btn sm">Save</button><button type="button" class="btn sm no" id="memAddCancel">Cancel</button></span>
+      </form>
+      <ul class="memlist" id="memFacts"><li class="empty">Loading…</li></ul>
+    </div>
+  </section>
+  <section class="hud" aria-labelledby="memSumH">
+    <div class="hh"><h2 id="memSumH">Chat and daily summaries</h2><small>Written after 30 minutes quiet and each night</small></div>
+    <div class="hb"><ul class="memlist" id="memSums"><li class="empty">Loading…</li></ul></div>
+  </section>
+  <section class="hud" aria-labelledby="memRecH">
+    <div class="hh"><h2 id="memRecH">Latest messages and actions</h2><small>Kept for good, never deleted</small></div>
+    <div class="hb"><ul class="memlist" id="memRecent"><li class="empty">Loading…</li></ul></div>
+  </section>
 </div>
 <div class="page" id="pg-settings" data-page="settings" hidden>
   <div class="hello phead"><h1>Settings</h1><p>Voice, DNSP portals, stock lead times, connections and your account.</p></div>

@@ -357,7 +357,9 @@
   }
   function step(decisions) {
     busy = true; aborted = false; lastError = null; setState('thinking', 'Thinking'); render();
-    api('agent', { method: 'POST', body: { messages: chat.messages, decisions: decisions } }).then(function (d) {
+    // each chat has an id so Eltra's memory can keep its messages together (a new one after New chat)
+    if (!chat.id) { chat.id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); persist(); }
+    api('agent', { method: 'POST', body: { messages: chat.messages, decisions: decisions, chatId: chat.id } }).then(function (d) {
       if (aborted) return;
       chat.messages = d.messages || chat.messages;
       if (d.state === 'approval') { chat.approvals = d.approvals; busy = false; steps = 0; persist(); render(); openDrawer('chat'); setState('idle', 'Awaiting OK'); speak('Needs your OK: ' + d.approvals.map(function (a) { return a.title; }).join(', and ') + '. Say approve or cancel.', true); return; }
@@ -1116,7 +1118,7 @@
   // ================= side menu: one page at a time =================
   // Opens on Today. The page you're on is kept in the address (#/jobs) and for this browser tab, so a refresh or coming
   // back from a link returns to it; opening the app fresh starts on Today again.
-  var PAGES = { today: 'Today', todos: 'To-dos', jobs: 'Jobs', quotes: 'Quotes and follow-ups', content: 'Content schedule', improve: 'Improvements', settings: 'Settings' };
+  var PAGES = { today: 'Today', todos: 'To-dos', jobs: 'Jobs', quotes: 'Quotes and follow-ups', content: 'Content schedule', improve: 'Improvements', memory: 'Memory', settings: 'Settings' };
   var page = 'today';
   function hashPage() { var h = location.hash.replace(/^#\/?/, ''); return PAGES[h] ? h : ''; }
   function pageFromUrl() { var h = hashPage(); if (h) return h; try { var t = sessionStorage.getItem('eltra-page'); if (PAGES[t]) return t; } catch (e) {} return 'today'; }
@@ -1129,6 +1131,7 @@
     document.title = p === 'today' ? 'Eltra Today' : PAGES[p] + ' · Eltra';
     try { sessionStorage.setItem('eltra-page', p); } catch (e) {}
     if (p === 'settings') loadPortals();
+    if (p === 'memory') loadMemory();
     closeNav();
     if (changed) window.scrollTo(0, 0);
   }
@@ -2036,6 +2039,103 @@
     if (v === null) return;
     todoCall({ action: 'sections', sections: v.split(',').map(function (x) { return x.trim(); }).filter(Boolean) }).then(function () { if (!tabExists(todoTab)) todoTab = 'All'; renderTodos(); });
   };
+
+  // ================= Memory page: search, facts (edit, delete, pin), summaries, latest messages, export =================
+  var mem = { facts: [], editing: null };
+  var KIND = { user: '', eltra: '', action: 'Did', declined: 'Declined', failed: 'Failed' };
+  function memErr(m) { $('memErr').textContent = m || ''; $('memErr').hidden = !m; }
+  function factHtml(f, withActs) {
+    var old = f.status === 'superseded';
+    var tags = (f.pinned ? '<span class="mtag pin">Pinned</span>' : '') + (f.important ? '<span class="mtag imp">Important</span>' : '') + (old ? '<span class="mtag old">Superseded</span>' : '') + (f.private ? '<span class="mtag old" title="Only Will sees this">Will only</span>' : '');
+    var src = (f.source && f.source.day ? f.source.day : (f.when || '')) + (f.source && f.source.what ? ' · ' + f.source.what : '') + (f.by && f.by !== 'eltra' ? ' · added by ' + (f.by === 'will' ? 'Will' : f.by === 'ethan' ? 'Ethan' : f.by) : '') + (f.editedAt ? ' · edited' : '');
+    var acts = withActs ? '<span class="mact"><button type="button" class="copy" data-mf="edit" data-id="' + esc(f.id) + '">Edit</button>' +
+      '<button type="button" class="copy" data-mf="pin" data-v="' + (f.pinned ? '' : '1') + '" data-id="' + esc(f.id) + '">' + (f.pinned ? 'Unpin' : 'Pin') + '</button>' +
+      '<button type="button" class="copy" data-mf="important" data-v="' + (f.important ? '' : '1') + '" data-id="' + esc(f.id) + '">' + (f.important ? 'Not important' : 'Important') + '</button>' +
+      (old ? '<button type="button" class="copy" data-mf="supersede" data-v="" data-id="' + esc(f.id) + '">Still true</button>' : '') +
+      (me.user === 'will' ? '<button type="button" class="copy" data-mf="share" data-v="' + (f.private ? '1' : '') + '" data-id="' + esc(f.id) + '">' + (f.private ? 'Share with Ethan' : 'Will only') + '</button>' : '') +
+      '<button type="button" class="copy" data-mf="delete" data-id="' + esc(f.id) + '">Delete</button></span>' : '';
+    var edit = mem.editing === f.id ? '<form class="memedit" data-mfedit="' + esc(f.id) + '"><textarea rows="2" maxlength="500" name="text">' + esc(f.text) + '</textarea><span><input name="customer" placeholder="Customer" value="' + esc(f.customer || '') + '"><input name="topic" placeholder="Topic" value="' + esc(f.topic || '') + '"><button type="submit" class="btn sm">Save</button><button type="button" class="btn sm no" data-mf="cancel">Cancel</button></span></form>' : '';
+    return '<li class="' + (old ? 'old' : '') + '"><span class="mt">' + esc(f.text) + '</span><div class="mm">' + tags + (f.customer ? '<span>' + esc(f.customer) + '</span>' : '') + (f.topic ? '<span>' + esc(f.topic) + '</span>' : '') + '<span>' + esc(src) + '</span>' + acts + '</div>' + edit + '</li>';
+  }
+  function renderFacts() {
+    var all = mem.facts, show = $('memShowOld').checked ? all : all.filter(function (f) { return f.status !== 'superseded'; });
+    $('memFCount').textContent = all.filter(function (f) { return f.status !== 'superseded'; }).length || '';
+    $('memFacts').innerHTML = show.length ? show.map(function (f) { return factHtml(f, true); }).join('') : '<li class="empty">No facts yet. Eltra adds them after each chat goes quiet for 30 minutes.</li>';
+  }
+  function sumHtml(s) {
+    return '<li><span class="mk">' + esc(s.kind === 'day' ? 'Day ' + s.day : (s.from || s.when || '')) + (s.who ? ' · ' + esc(s.who) : s.user ? ' · ' + esc(s.user === 'will' ? 'Will' : s.user === 'ethan' ? 'Ethan' : s.user) : '') + '</span> ' + esc(s.title || '') +
+      '<div>' + esc(s.discussed || '') + '</div>' + (s.decided ? '<div><b>Decided:</b> ' + esc(s.decided) + '</div>' : '') + (s.open ? '<div><b>Open:</b> ' + esc(s.open) + '</div>' : '') + '</li>';
+  }
+  function entryHtml(e) {
+    var whoSaid = e.who || (e.kind === 'user' ? (e.user === 'ethan' ? 'Ethan' : 'Will') : 'Eltra');
+    return '<li><span class="mk">' + esc(whoSaid) + (KIND[e.kind] ? ' · ' + KIND[e.kind] : '') + ':</span> ' + esc(e.text) + '<div class="mm"><span>' + esc(e.when || '') + '</span>' + (e.customer ? '<span>' + esc(e.customer) + '</span>' : '') + '</div></li>';
+  }
+  function loadMemory() {
+    memErr('');
+    return api('memory').then(function (d) {
+      mem.facts = d.facts || []; renderFacts();
+      $('memSums').innerHTML = (d.summaries || []).length ? d.summaries.map(sumHtml).join('') : '<li class="empty">No summaries yet.</li>';
+      $('memRecent').innerHTML = (d.recent || []).length ? d.recent.map(entryHtml).join('') : '<li class="empty">Nothing saved yet. Chats are remembered from now on.</li>';
+      $('memStamp').textContent = d.days ? d.days + ' day' + (d.days > 1 ? 's' : '') + ' of chats since ' + d.firstDay : '';
+    }).catch(function (e) { memErr(e.message); });
+  }
+  function memQuery() {
+    var q = { q: $('memQ').value.trim(), customer: $('memCust').value.trim(), from: $('memFrom').value, to: $('memTo').value };
+    return Object.keys(q).filter(function (k) { return q[k]; }).map(function (k) { return k + '=' + encodeURIComponent(q[k]); }).join('&');
+  }
+  $('memForm').addEventListener('submit', function (e) {
+    e.preventDefault(); memErr('');
+    var qs = memQuery(); if (!qs) { memErr('Type some words, a customer or a date.'); return; }
+    $('memResults').innerHTML = '<div class="skel"></div>'; $('memReset').hidden = false;
+    api('memory?' + qs).then(function (d) {
+      var h = '';
+      if ((d.facts || []).length) h += '<h3 class="memh3">Facts (' + d.facts.length + ')</h3><ul class="memlist">' + d.facts.map(function (f) { return factHtml({ id: f.id, text: f.text, customer: f.customer, topic: f.topic, status: f.status, important: f.important, pinned: f.pinned, when: f.saved }, false); }).join('') + '</ul>';
+      if ((d.summaries || []).length) h += '<h3 class="memh3">Summaries (' + d.summaries.length + ')</h3><ul class="memlist">' + d.summaries.map(sumHtml).join('') + '</ul>';
+      h += '<h3 class="memh3">Messages and actions (' + d.matched_messages + ')</h3><ul class="memlist">' + ((d.entries || []).length ? d.entries.map(entryHtml).join('') : '<li class="empty">No matching messages.</li>') + '</ul>';
+      if (!d.complete) h += '<p class="note">Searched back to ' + esc(d.searched_back_to) + '. Add a date range to search further back.</p>';
+      $('memResults').innerHTML = h;
+    }).catch(function (e) { $('memResults').innerHTML = ''; memErr(e.message); });
+  });
+  $('memTimeline').onclick = function () {
+    var c = $('memCust').value.trim(); memErr(''); if (!c) { memErr('Type the customer’s name first.'); $('memCust').focus(); return; }
+    $('memResults').innerHTML = '<div class="skel"></div>'; $('memReset').hidden = false;
+    api('memory?timeline=' + encodeURIComponent(c)).then(function (d) {
+      var t = (d.timeline || []).slice().reverse();
+      $('memResults').innerHTML = '<h3 class="memh3">Timeline for ' + esc(d.customer) + ' (' + t.length + ', newest first)</h3><ul class="memlist">' +
+        (t.length ? t.map(function (x) { return '<li><span class="mk">' + esc(x.source) + ':</span> ' + esc(x.text) + '<div class="mm"><span>' + esc(x.when) + '</span></div></li>'; }).join('') : '<li class="empty">Nothing found for that name.</li>') + '</ul>' +
+        (d.not_checked ? '<p class="note">Couldn’t check: ' + esc(d.not_checked.join('; ')) + '</p>' : '');
+    }).catch(function (e) { $('memResults').innerHTML = ''; memErr(e.message); });
+  };
+  $('memReset').onclick = function () { $('memForm').reset(); $('memResults').innerHTML = ''; $('memReset').hidden = true; memErr(''); };
+  $('memExport').onclick = function () {
+    var b = $('memExport'); b.disabled = true; b.textContent = 'Exporting…';
+    api('memory?export=1', { raw: true }).then(function (res) { return res.blob(); }).then(function (blob) {
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'eltra-memory-' + dayKey(new Date()) + '.json';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    }).catch(function (e) { memErr('Export failed: ' + e.message); }).then(function () { b.disabled = false; b.textContent = 'Export everything'; });
+  };
+  $('memShowOld').onchange = renderFacts;
+  $('memAddBtn').onclick = function () { $('memAdd').hidden = !$('memAdd').hidden; if (!$('memAdd').hidden) $('memAddText').focus(); };
+  $('memAddCancel').onclick = function () { $('memAdd').hidden = true; };
+  $('memAdd').addEventListener('submit', function (e) {
+    e.preventDefault(); var t = $('memAddText').value.trim(); if (!t) return;
+    api('memory', { method: 'POST', body: { action: 'add', text: t, customer: $('memAddCust').value.trim(), topic: $('memAddTopic').value.trim(), important: $('memAddImp').checked } })
+      .then(function () { $('memAdd').reset(); $('memAdd').hidden = true; return loadMemory(); }).catch(function (e) { memErr(e.message); });
+  });
+  $('memFacts').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-mf]'); if (!b) return;
+    var act = b.dataset.mf, id = b.dataset.id;
+    if (act === 'cancel') { mem.editing = null; renderFacts(); return; }
+    if (act === 'edit') { mem.editing = id; renderFacts(); var ta = document.querySelector('[data-mfedit] textarea'); if (ta) ta.focus(); return; }
+    if (act === 'delete' && !confirm('Delete this fact from Eltra’s memory? The chats it came from are still kept.')) return;
+    b.disabled = true;
+    api('memory', { method: 'POST', body: { action: act, id: id, value: !!b.dataset.v } }).then(loadMemory).catch(function (err) { b.disabled = false; memErr(err.message); });
+  });
+  $('memFacts').addEventListener('submit', function (e) {
+    var f = e.target.closest('[data-mfedit]'); if (!f) return; e.preventDefault();
+    api('memory', { method: 'POST', body: { action: 'edit', id: f.dataset.mfedit, text: f.elements.text.value, customer: f.elements.customer.value, topic: f.elements.topic.value } })
+      .then(function () { mem.editing = null; return loadMemory(); }).catch(function (err) { memErr(err.message); });
+  });
 
   // ================= start =================
   function startApp() {
