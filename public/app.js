@@ -19,7 +19,7 @@
   // every dashboard panel with a heading gets a click-to-collapse arrow and a count (the improvement ideas panel already has its own)
   document.querySelectorAll('section.hud > .hh > h2').forEach(function (h) {
     var sec = h.parentNode.parentNode, key = 'panel:' + h.id;
-    if (sec.id === 'impPanel') return;
+    if (sec.id === 'impPanel' || sec.hasAttribute('data-fixed')) return;   // a page's main panel always stays open
     var b = document.createElement('button'); b.type = 'button'; b.className = 'imptog ptog';
     b.innerHTML = '<span class="car" aria-hidden="true">▸</span><span class="impt"></span> <span class="impn" data-pcount></span>';
     b.querySelector('.impt').textContent = h.textContent;
@@ -135,7 +135,7 @@
     });
     if (D.calendar) $('calStamp').textContent = D.calendar.error ? 'Sync failed' : stamp;
     panelCount('calH', g.connected && D.calendar && !D.calendar.error ? events.length : null);
-    renderNext();
+    renderNext(); renderTodayPage();
 
     // email
     var mail = D.mail && !D.mail.error ? D.mail.data : [];
@@ -182,7 +182,7 @@
   document.addEventListener('click', function (e) {
     var c = e.target.closest('[data-copy]');
     if (c) { var t = c.dataset.copy; (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { c.textContent = 'Copied'; setTimeout(function () { c.textContent = 'Copy'; }, 1500); }, function () {}); return; }
-    var r = e.target.closest('.list [data-say]'); if (r) { ask(r.dataset.say); $('log').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+    var r = e.target.closest('.list [data-say]'); if (r) { ask(r.dataset.say); openDrawer('chat'); }
   });
 
   // ================= chat (agent with approvals) =================
@@ -1099,20 +1099,50 @@
   $('chatDrawer').addEventListener('dragover', function (e) { e.preventDefault(); });
   $('chatDrawer').addEventListener('drop', function (e) { e.preventDefault(); addFiles(e.dataTransfer.files); });
 
-  // ================= drawers: chat and settings stay out of the way until needed =================
+  // ================= chat drawer (slides out over any page) and the Settings page =================
   function openDrawer(which) {
-    var c = $('chatDrawer'), st = $('setDrawer');
-    c.hidden = which !== 'chat'; st.hidden = which !== 'settings'; $('scrim').hidden = false;
-    if (which === 'settings') loadPortals();
-    if (which === 'chat') { $('chatBtn').classList.remove('has'); var lg = $('log'); lg.scrollTop = lg.scrollHeight; }
+    if (which === 'settings') { go('settings'); return; }
+    $('chatDrawer').hidden = false; $('scrim').hidden = false; closeNav();
+    $('chatBtn').classList.remove('has'); var lg = $('log'); lg.scrollTop = lg.scrollHeight;
   }
-  function closeDrawers() { $('chatDrawer').hidden = true; $('setDrawer').hidden = true; $('scrim').hidden = true; }
+  function closeDrawers() { $('chatDrawer').hidden = true; $('scrim').hidden = true; }
   $('chatBtn').onclick = function () { if ($('chatDrawer').hidden) openDrawer('chat'); else closeDrawers(); };
-  $('gearBtn').onclick = function () { openDrawer('settings'); };
-  $('sysPill').onclick = function () { openDrawer('settings'); };
+  $('gearBtn').onclick = function () { go('settings'); };
+  $('sysPill').onclick = function () { go('settings'); };
   $('scrim').onclick = closeDrawers;
   document.querySelectorAll('[data-close]').forEach(function (b) { b.onclick = closeDrawers; });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawers(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeDrawers(); closeNav(); } });
+
+  // ================= side menu: one page at a time =================
+  // Opens on Today. The page you're on is kept in the address (#/jobs) and for this browser tab, so a refresh or coming
+  // back from a link returns to it; opening the app fresh starts on Today again.
+  var PAGES = { today: 'Today', todos: 'To-dos', jobs: 'Jobs', quotes: 'Quotes and follow-ups', content: 'Content schedule', improve: 'Improvements', settings: 'Settings' };
+  var page = 'today';
+  function hashPage() { var h = location.hash.replace(/^#\/?/, ''); return PAGES[h] ? h : ''; }
+  function pageFromUrl() { var h = hashPage(); if (h) return h; try { var t = sessionStorage.getItem('eltra-page'); if (PAGES[t]) return t; } catch (e) {} return 'today'; }
+  function showPage(p) {
+    if (!PAGES[p]) p = 'today';
+    var changed = p !== page; page = p;
+    document.querySelectorAll('main .page').forEach(function (el) { el.hidden = el.dataset.page !== p; });
+    document.querySelectorAll('#sideNav [data-page]').forEach(function (a) { if (a.dataset.page === p) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    $('pageTitle').textContent = PAGES[p];
+    document.title = p === 'today' ? 'Eltra Today' : PAGES[p] + ' · Eltra';
+    try { sessionStorage.setItem('eltra-page', p); } catch (e) {}
+    if (p === 'settings') loadPortals();
+    closeNav();
+    if (changed) window.scrollTo(0, 0);
+  }
+  function go(p) { if (location.hash !== '#/' + p) location.hash = '/' + p; else showPage(p); }
+  window.addEventListener('hashchange', function () { var h = hashPage(); if (h) showPage(h); });
+  // "Jobs ›", "All to-dos ›" links on the Today cards, and the menu items
+  document.addEventListener('click', function (e) { var a = e.target.closest('a.golink, #sideNav a[data-page]'); if (!a) return; e.preventDefault(); go(a.getAttribute('href').replace(/^#\/?/, '')); });
+  function openNav() { $('sideNav').classList.add('open'); $('navScrim').hidden = false; $('menuBtn').setAttribute('aria-expanded', 'true'); var c = $('sideNav').querySelector('[aria-current]'); if (c) c.focus(); }
+  function closeNav() { $('sideNav').classList.remove('open'); $('navScrim').hidden = true; $('menuBtn').setAttribute('aria-expanded', 'false'); }
+  $('menuBtn').onclick = function () { if ($('sideNav').classList.contains('open')) closeNav(); else openNav(); };
+  $('dockMenu').onclick = function () { closeDrawers(); if ($('sideNav').classList.contains('open')) closeNav(); else openNav(); };
+  $('navScrim').onclick = closeNav;
+  // little counts on the menu: red when something is overdue, blue-grey for "needs a look"
+  function navBadge(id, n, info) { var b = $(id); if (!b) return; b.textContent = n ? String(n) : ''; b.classList.toggle('info', !!info); }
 
   function fallbackCopy(t) { var ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove(); }
 
@@ -1152,19 +1182,114 @@
   var SJ_TICKS = [['rebateNeeded', 'rebate_needed', 'Solar Victoria rebate needed'], ['financeNeeded', 'finance_needed', 'Finance needed']];
   var sjobs = [];
   function sjDay(d) { return d ? new Date(d + 'T12:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) : ''; }
+  // the customer's DNSP pre-approval to-do (open first, then a ticked one), matched the same way the server does
+  function normName(t) { return String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function preApprovalTodo(j) {
+    var low = normName(j.name); if (!low) return null;
+    var pre = (todos.items || []).filter(function (t) { return /dnsp pre.?approval/i.test(t.text || ''); });
+    var hits = pre.filter(function (t) { return normName(String(t.ref || '').replace(/\s*·\s*auto\s*$/i, '')) === low; });
+    if (!hits.length) hits = pre.filter(function (t) { return (' ' + normName(t.text) + ' ').indexOf(' ' + low + ' ') >= 0; });
+    return hits.filter(function (t) { return !t.done; })[0] || hits[0] || null;
+  }
+  // the progress strip on each job card, in order
+  var JOB_STEPS = [
+    ['Signed', function (j) { return !j.unsigned; }],
+    ['Pre-approval', function (j) { var t = preApprovalTodo(j); return !!(t && t.done); }],
+    ['Install date', function (j) { return !!j.installDate; }],
+    ['Installed', function (j) { return !!j.installDate && j.installDate <= dayKey(new Date()); }],
+    ['CES signed off', function (j) { return !!j.cesAt; }],
+    ['STCs lodged', function (j) { return !!j.stcsLodged; }],
+    ['Commissioned', function (j) { return !!j.commissioned; }],
+    ['Invoice paid', function (j) { return !!j.invoicePaid; }]
+  ];
+  function jobInstallText(j) { return j.installDate ? (j.installStart && j.installStart !== j.installDate ? sjDay(j.installStart) + ' – ' : '') + sjDay(j.installDate) : ''; }
+  // what a job still needs (Today page): install date, deposit, invoice, CES, commissioning. [label, 'red' when pressing]
+  function jobNeeds(j) {
+    var today = dayKey(new Date()), inst = !!j.installDate && j.installDate <= today, out = [];
+    if (!j.installDate) out.push(['Install date not booked', 'red']);
+    if (!j.depositReceived) out.push(['Deposit not received', '']);
+    if (inst && !j.invoiceSent) out.push(['Invoice not sent', 'red']);
+    else if (j.invoiceSent && !j.invoicePaid) out.push(['Invoice unpaid', '']);
+    if (inst && !j.cesAt) out.push(['CES not signed off', '']);
+    if (inst && !j.commissioned) out.push(['Commissioning not done', '']);
+    return out;
+  }
   function renderSignedJobs() {
     var box = $('sjobs');
     panelCount('sjH', sjobs.length);
+    renderTodayPage();
     if (!sjobs.length) { box.innerHTML = '<p class="note">No signed jobs yet. They appear here once a proposal is signed in Pylon.</p>'; return; }
     box.innerHTML = '<ul class="sj">' + sjobs.map(function (j) {
-      var inst = j.installDate ? 'Install ' + (j.installStart && j.installStart !== j.installDate ? sjDay(j.installStart) + ' – ' : '') + sjDay(j.installDate) : 'Install date not set';
-      return '<li data-job="' + esc(j.id) + '"><div class="r1"><span>' + esc(j.name) + '</span><small>' + esc(inst) + (j.cesAt ? ' · CES in ' + esc(sjDay(j.cesAt)) : '') + (j.folderUrl ? ' · <a href="' + esc(j.folderUrl) + '" target="_blank" rel="noopener">Folder</a>' : '') + '</small></div>' +
+      var steps = JOB_STEPS.map(function (st) { return st[1](j); }), next = steps.indexOf(false), done = steps.filter(Boolean).length, inst = jobInstallText(j);
+      return '<li data-job="' + esc(j.id) + '"><div class="r1"><span>' + esc(j.name) + '</span>' + (j.folderUrl ? '<small><a href="' + esc(j.folderUrl) + '" target="_blank" rel="noopener">Drive folder</a></small>' : '<small>No Drive folder yet</small>') + '</div>' +
+        '<div class="meta2"><span>Install <b>' + esc(inst || 'not booked') + '</b></span>' + (j.cesAt ? '<span>CES in ' + esc(sjDay(j.cesAt)) + '</span>' : '') + '</div>' +
         (j.kit ? '<div class="kit">' + esc(j.kit) + '</div>' : '') +
+        '<ol class="prog" aria-label="' + esc('Progress: ' + done + ' of ' + JOB_STEPS.length + ' steps done') + '">' + JOB_STEPS.map(function (st, i) { return '<li class="' + (steps[i] ? 'ok' : i === next ? 'nx' : '') + '" title="' + esc(st[0] + (steps[i] ? ': done' : ': not yet')) + '">' + esc(st[0]) + '</li>'; }).join('') + '</ol>' +
+        '<div class="pdone">' + done + ' of ' + JOB_STEPS.length + ' done' + (next >= 0 ? ' · next: ' + esc(JOB_STEPS[next][0].toLowerCase()) : '') + '</div>' +
         '<div class="f">' + SJ_FIELDS.map(function (f) { return '<label>' + esc(f[2]) + '<input type="date"' + (j[f[0]] ? ' class="set"' : '') + ' data-f="' + f[1] + '" value="' + esc(j[f[0]] || '') + '" aria-label="' + esc(f[2] + ' for ' + j.name) + '"></label>'; }).join('') + '</div>' +
         '<div class="ticks">' + SJ_TICKS.map(function (f) { return '<label><input type="checkbox" data-t="' + f[1] + '"' + (j[f[0]] ? ' checked' : '') + '> ' + esc(f[2]) + '</label>'; }).join('') + '</div>' +
         '<div class="wait' + (j.missing && j.missing.length ? '' : ' ok') + '">' + (j.missing && j.missing.length ? 'Moves to Completed Jobs only when the invoice is paid, STCs are lodged and commissioning is done. Still needed: ' + esc(j.missing.join(', ')) : 'Complete: the folder moves to Completed Jobs') + '</div></li>';
     }).join('') + '</ul>';
   }
+  // open the Jobs page at one job's card
+  function showJob(id) {
+    go('jobs');
+    setTimeout(function () {
+      var li = [].filter.call(document.querySelectorAll('#sjobs [data-job]'), function (x) { return x.dataset.job === id; })[0]; if (!li) return;
+      li.scrollIntoView({ behavior: 'smooth', block: 'center' }); li.classList.add('flash'); setTimeout(function () { li.classList.remove('flash'); }, 2200);
+    }, 60);
+  }
+
+  // ================= Today page: today's calendar and installs, urgent to-dos, follow-ups, jobs needing action =================
+  var todosLoaded = false, jobsLoaded = false;
+  function isOverdue(x) { return !x.done && !!x.due && x.due < dayKey(new Date()); }
+  function isFollowUp(x) { return (x.meta && x.meta.kind === 'followup') || /follow.?ups?/i.test(x.section || ''); }
+  function renderTodayPage() {
+    var today = dayKey(new Date()), now = Date.now(), items = todos.items || [];
+    // calendar events today, plus any install on today (from the jobs list)
+    var h = '', g = (D && D.status && D.status.google) || {};
+    var evs = events.filter(function (e) { return dayKey(e.start) === today; });
+    var inst = sjobs.filter(function (j) { return j.installDate && (j.installDate === today || (j.installStart && j.installStart <= today && j.installDate >= today)); });
+    inst.forEach(function (j) {
+      h += '<div class="tline inst"><time>Install</time><div><div class="t">' + esc(j.name) + (j.folderUrl ? ' <a class="copy" href="' + esc(j.folderUrl) + '" target="_blank" rel="noopener">Drive folder</a>' : '') + '</div>' + (j.kit ? '<div class="d">' + esc(j.kit) + '</div>' : '') + '</div></div>';
+    });
+    evs.forEach(function (e) {
+      var endT = e.end ? e.end.getTime() : e.start.getTime(), past = !e.allDay && endT < now, d = [];
+      if (e.location) d.push('<a href="' + mapsLink(e.location) + '" target="_blank" rel="noopener">' + esc(shortAddr(e.location)) + '</a>');
+      if (e.who && e.who.phone) d.push('<span>' + phone(e.who.phone) + '</span>');
+      h += '<div class="tline' + (past ? ' past' : '') + '"><time>' + (e.allDay ? 'All day' : esc(fmt(e.start, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))) + '</time><div><div class="t"><a href="' + esc(e.link) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' + (e.sale ? '<span class="tag sale">Sales</span>' : '') + (e.sale && e.attending ? ' <span class="with">with ' + esc(e.attending) + '</span>' : '') + (e.sale && !past ? '<button type="button" class="evprep" data-prepev="' + events.indexOf(e) + '">Prep</button>' : '') + '</div>' + (d.length ? '<div class="d">' + d.join('') + '</div>' : '') + '</div></div>';
+    });
+    if (!h) h = !D ? '<div class="skel"></div><div class="skel"></div>' : '<p class="note">' + (!g.connected ? (g.setUp ? 'Google isn’t connected. Connect it in Settings to see your calendar here.' : 'Google isn’t set up yet.') : D.calendar && D.calendar.error ? esc(D.calendar.error) : 'Nothing booked today and no installs.') + '</p>';
+    $('tdCal').innerHTML = h;
+    $('tdCalN').textContent = evs.length + inst.length || '';
+    // red and overdue to-dos for whoever is logged in, with their tick buttons
+    var urgent = items.filter(function (x) { return !x.done && mine(x) && (todoUrgency(x) === 'red' || isOverdue(x)); })
+      .sort(function (a, b) { return (a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0; });
+    var tl = $('tdTodos'); tl.textContent = '';
+    if (!urgent.length) tl.innerHTML = '<li class="empty">' + (todosLoaded ? 'Nothing urgent or overdue.' : 'Loading…') + '</li>';
+    urgent.forEach(function (it) { todoItem(tl, it, true); });
+    $('tdTodoN').textContent = urgent.length || '';
+    navBadge('nbTodos', items.filter(function (x) { return mine(x) && isOverdue(x); }).length);
+    // proposals awaiting follow-up
+    var fu = items.filter(function (x) { return !x.done && mine(x) && isFollowUp(x); })
+      .sort(function (a, b) { return (a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : 0; });
+    var fl = $('tdFollow'); fl.textContent = '';
+    if (!fu.length) fl.innerHTML = '<li class="empty">' + (todosLoaded ? 'No proposals waiting for a follow-up.' : 'Loading…') + '</li>';
+    fu.forEach(function (it) { todoItem(fl, it, false); });
+    $('tdFollowN').textContent = fu.length || '';
+    navBadge('nbQuotes', fu.filter(isOverdue).length);
+    // jobs needing action
+    var need = sjobs.map(function (j) { return { j: j, n: jobNeeds(j) }; }).filter(function (x) { return x.n.length; }), SHOW = 8;
+    $('tdJobs').innerHTML = !jobsLoaded ? '<div class="skel"></div>' : !need.length ? '<p class="note">Every job is up to date.</p>' : need.slice(0, SHOW).map(function (x) {
+      var it = jobInstallText(x.j);
+      return '<button type="button" class="jneed" data-showjob="' + esc(x.j.id) + '"><span class="r1"><b>' + esc(x.j.name) + '</b><small>' + esc(it ? 'Install ' + it : 'No install date') + '</small></span><span class="chipz">' + x.n.map(function (n) { return '<span class="' + n[1] + '">' + esc(n[0]) + '</span>'; }).join('') + '</span></button>';
+    }).join('') + (need.length > SHOW ? '<p class="more-note">and ' + (need.length - SHOW) + ' more on the Jobs page.</p>' : '');
+    $('tdJobsN').textContent = need.length || '';
+    navBadge('nbJobs', need.length, true);
+  }
+  $('tdCal').addEventListener('click', function (e) { var b = e.target.closest('[data-prepev]'); if (!b) return; var ev = events[+b.dataset.prepev]; if (ev) { prepVisit(ev); openDrawer('chat'); } });
+  $('tdJobs').addEventListener('click', function (e) { var b = e.target.closest('[data-showjob]'); if (b) showJob(b.dataset.showjob); });
+
   // Will's "Tidy & check jobs now": runs the job checks straight away and lists what was done
   $('sjCheck').addEventListener('click', function () {
     var b = $('sjCheck'), msg = $('sjCheckMsg'), rep = $('sjReport');
@@ -1176,7 +1301,7 @@
       loadSignedJobs(); loadTodos();
     }).catch(function (e) { msg.textContent = e.message; }).then(function () { b.disabled = false; });
   });
-  function loadSignedJobs() { $('sjTools').hidden = isEthan(); return api('jobs?all=1').then(function (d) { sjobs = d.jobs || []; renderSignedJobs(); }).catch(function (e) { $('sjobs').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; }); }
+  function loadSignedJobs() { $('sjTools').hidden = isEthan(); return api('jobs?all=1').then(function (d) { sjobs = d.jobs || []; jobsLoaded = true; renderSignedJobs(); }).catch(function (e) { $('sjobs').innerHTML = '<p class="note err">' + esc(e.message) + '</p>'; }); }
   $('sjobs').addEventListener('change', function (e) {
     var el = e.target, li = el.closest('[data-job]'); if (!li) return;
     var body = { action: 'update', id: li.dataset.job };
@@ -1395,23 +1520,21 @@
   var impPoll = null, IMP = { items: [], canBuild: {} };
   var APPNAME = { eltra: 'Eltra', quote: 'Quote app' };
   var IMP_ACTIVE = ['proposed', 'approved', 'building', 'built', 'failed'];
+  var IMP_GROUPS = [['waiting', 'Waiting for approval', ['proposed']], ['building', 'Building', ['approved', 'building', 'failed']], ['test', 'Ready to test', ['built']], ['live', 'Live', ['live']], ['declined', 'Declined', ['rejected', 'undone']]];
   var IMP_STATUS = { proposed: 'Waiting for approval', approved: 'Approved · to build', building: 'Building', built: 'Ready to test', failed: 'Didn’t build', live: 'Live', undone: 'Undone', rejected: 'Declined' };
-  var impOpen = {}, impShowDone = false, impCollapsed = load('eltra-imp-collapsed', false);
+  var impOpen = {}, impCollapsed = false;   // the Improvements page always opens with its list showing
   function impSetCollapsed(v) { impCollapsed = v; save('eltra-imp-collapsed', v); $('impBody').hidden = v; $('impToggle').setAttribute('aria-expanded', v ? 'false' : 'true'); }
   $('impToggle').onclick = function () { impSetCollapsed(!impCollapsed); };
-  $('impShowDone').checked = false;
-  $('impShowDone').onchange = function () { impShowDone = $('impShowDone').checked; renderImprove(); };
   impSetCollapsed(impCollapsed);
   function renderImprove(d) {
     IMP = d || IMP;
     var all = IMP.items || [];
     var active = all.filter(function (x) { return IMP_ACTIVE.indexOf(x.status) >= 0; });
-    var done = all.filter(function (x) { return IMP_ACTIVE.indexOf(x.status) < 0; })
-      .sort(function (a, b) { return Date.parse(b.build && (b.build.liveAt || b.build.undoneAt) || b.decidedAt || b.createdAt || 0) - Date.parse(a.build && (a.build.liveAt || a.build.undoneAt) || a.decidedAt || a.createdAt || 0); });
-    var items = impShowDone ? active.concat(done) : active;
     var box = $('impList'); box.textContent = '';
     var learned = all.filter(function (x) { return x.kind === 'behaviour' && x.status === 'live'; });
     $('impPanel').hidden = !all.length && isEthan();   // Will always sees it, for “Install an update”
+    $('impEmpty').hidden = !$('impPanel').hidden;
+    navBadge('nbImprove', isEthan() ? 0 : all.filter(function (x) { return x.status === 'proposed' || x.status === 'built'; }).length);
     $('impUp').hidden = isEthan();
     $('impCount').textContent = active.length + ' pending';
     $('impLearnedCount').textContent = learned.length ? learned.length + ' learned' : '';
@@ -1421,11 +1544,36 @@
       lh.querySelectorAll('[data-unlearn]').forEach(function (b) { b.onclick = function () { if (confirm('Stop following this rule?')) decideImp(b.dataset.unlearn, 'reject'); }; });
       box.appendChild(lh);
     }
-    if (!items.length) { var none = document.createElement('p'); none.className = 'imp-none'; none.textContent = done.length ? 'Nothing waiting. Tick “Show completed” to see past ideas.' : 'Nothing waiting.'; box.appendChild(none); }
-    items.forEach(function (it) {
+    if (!all.length) { var none = document.createElement('p'); none.className = 'imp-none'; none.textContent = 'Nothing waiting.'; box.appendChild(none); }
+    var when = function (x) { return Date.parse(x.createdAt || x.decidedAt || 0) || 0; };
+    var OLD = Date.now() - 14 * 864e5, at = function (x) { var b0 = x.build || {}; return Date.parse(b0.liveAt || b0.undoneAt || x.decidedAt || x.createdAt || 0) || 0; };
+    IMP_GROUPS.forEach(function (grp) {
+      var its = all.filter(function (x) { return grp[2].indexOf(x.status) >= 0; }).sort(function (a, b) { return when(b) - when(a); });
+      // live and declined are folded away unless opened; the rest are open unless folded
+      var key = 'impg:' + grp[0], foldDefault = grp[0] === 'live' || grp[0] === 'declined';
+      var shut = function () { return foldDefault ? !isShut(key + ':open') : isShut(key); };
+      var g = document.createElement('div'); g.className = 'impg';
+      g.innerHTML = '<button type="button" class="tgh"><span class="car" aria-hidden="true">▸</span><span class="grow">' + esc(grp[1]) + '</span><span class="n">' + its.length + '</span></button>';
+      var hb = g.firstChild, show = function () { var s2 = shut(); g.classList.toggle('shut', s2); hb.setAttribute('aria-expanded', s2 ? 'false' : 'true'); };
+      hb.onclick = function () { if (foldDefault) setShut(key + ':open', shut()); else setShut(key, !shut()); show(); };
+      show(); box.appendChild(g);
+      // in Live and Declined, only the last two weeks show straight away; older ones sit under "Older"
+      var recent = foldDefault ? its.filter(function (x) { return at(x) >= OLD; }) : its, old = foldDefault ? its.filter(function (x) { return at(x) < OLD; }) : [];
+      if (!its.length) { var e0 = document.createElement('p'); e0.className = 'imp-none'; e0.textContent = 'Nothing here.'; g.appendChild(e0); }
+      recent.forEach(function (it) { g.appendChild(impItem(it)); });
+      if (old.length) { var dt = document.createElement('details'); dt.className = 'impold'; dt.innerHTML = '<summary>Older (' + old.length + ')</summary>'; old.forEach(function (it) { dt.appendChild(impItem(it)); }); g.appendChild(dt); }
+    });
+    // while something is building, keep checking every minute
+    var busyNow = active.some(function (x) { return x.status === 'building'; });
+    if (busyNow && !impPoll) impPoll = setInterval(loadImprove, 60000);
+    if (!busyNow && impPoll) { clearInterval(impPoll); impPoll = null; }
+  }
+  // one improvement: short title and a one-line summary; click to open the details and buttons
+  function impItem(it) {
       var b = it.build || {}, feature = it.kind !== 'behaviour', upd = it.kind === 'update', tgt = it.target || 'eltra', can = IMP.canBuild && IMP.canBuild[tgt];
+      var one = String(it.why || it.change || '').split('\n')[0];   // shown on one line, cut off with … by the page
       var el = document.createElement('div'); el.className = 'imp' + (impOpen[it.id] ? ' open' : '') + (IMP_ACTIVE.indexOf(it.status) < 0 ? ' past' : '');
-      var line = '<div class="line"><button type="button" class="tt" aria-expanded="' + (impOpen[it.id] ? 'true' : 'false') + '"><span class="car" aria-hidden="true">▸</span><b>' + esc(it.title) + '</b></button><span class="st st-' + esc(it.status) + '">' + esc(IMP_STATUS[it.status] || it.status) + '</span><span class="qa"></span></div>';
+      var line = '<div class="line"><button type="button" class="tt" aria-expanded="' + (impOpen[it.id] ? 'true' : 'false') + '"><span class="car" aria-hidden="true">▸</span><span class="itx"><b>' + esc(it.title) + '</b>' + (one ? '<small>' + esc(one) + '</small>' : '') + '</span></button><span class="st st-' + esc(it.status) + '">' + esc(IMP_STATUS[it.status] || it.status) + '</span><span class="qa"></span></div>';
       var head = '<div class="t"><span class="k">' + (upd ? 'Uploaded update · ' + APPNAME[tgt] : feature ? 'New feature · ' + APPNAME[tgt] : 'How Eltra works · goes live on approval') + '</span></div>';
       var body = '';
       if (['proposed', 'approved', 'rejected'].indexOf(it.status) >= 0 || (it.status === 'live' && !b.liveAt)) body = '<div class="why">' + esc(it.why) + '</div><div class="chg">' + esc(it.change) + '</div>';
@@ -1461,12 +1609,7 @@
       } else if (it.status === 'live' && b.previousDeploy) {
         add('Undo', 'no', function () { if (confirm('Put the previous version of ' + APPNAME[tgt] + ' back live?')) impCall({ id: it.id, action: 'undo' }); });
       }
-      box.appendChild(el);
-    });
-    // while something is building, keep checking every minute
-    var busyNow = active.some(function (x) { return x.status === 'building'; });
-    if (busyNow && !impPoll) impPoll = setInterval(loadImprove, 60000);
-    if (!busyNow && impPoll) { clearInterval(impPoll); impPoll = null; }
+      return el;
   }
   function impCall(body) { return api('improve', { method: 'POST', body: body }).then(renderImprove).catch(function (e) { alert(e.message); loadImprove(); }); }
   function approveImp(it, btn) {
@@ -1577,6 +1720,7 @@
   // "Parent - Sub" sections (e.g. "Grid & Compliance - Pre approval") group under one parent button along the top. The stored names don't change.
   // todoTab is the selected section button: 'All', a section name, or '*' + parent name for a whole parent.
   function secParts(sname) { var m = /^(.+?)\s+-\s+(.+)$/.exec(sname || ''); return m ? { parent: m[1], sub: m[2] } : null; }
+  var MAIN_ORDER = ['grid & compliance', 'quoting', 'order stock', 'install dates', 'accounts', 'admin', 'eltra assistant', 'socials'];
   function todoGroups() {
     var groups = [], byName = {};
     todos.sections.forEach(function (sname) {
@@ -1584,7 +1728,8 @@
       if (!g) { g = byName[key] = { name: p ? p.parent : sname, secs: [], subs: false }; groups.push(g); }
       g.secs.push(sname); if (p) g.subs = true;
     });
-    return groups;
+    var rank = function (g) { var i = MAIN_ORDER.indexOf(g.name.toLowerCase()); return i < 0 ? MAIN_ORDER.length : i; };
+    return groups.map(function (g, i) { return { g: g, i: i }; }).sort(function (a, b) { return rank(a.g) - rank(b.g) || a.i - b.i; }).map(function (x) { return x.g; });
   }
   function tabHas(tab, x) {
     if (tab === 'All') return true;
@@ -1598,6 +1743,7 @@
   }
   function renderTodos() {
     // whose to-dos: mine, Will's, Ethan's or everyone's (unassigned and "both" count for each person)
+    if (todoWho === 'mine') todoWho = me.user;
     var forWho = function (x) { return todoWho === 'all' || (todoWho === 'mine' ? mine(x) : !x.owner || x.owner === todoWho || x.owner === 'both'); };
     var count = function (tab) { return todos.items.filter(function (x) { return !x.done && forWho(x) && tabHas(tab, x); }).length; };
     if (!tabExists(todoTab)) todoTab = 'All';
@@ -1638,23 +1784,75 @@
     var open = inTab.filter(function (x) { return !x.done; }).sort(function (a, b) { return urank(a) - urank(b) || ((a.due || '9999') < (b.due || '9999') ? -1 : (a.due || '9999') > (b.due || '9999') ? 1 : (a.createdAt || '') < (b.createdAt || '') ? -1 : 1); });
     var done = inTab.filter(function (x) { return x.done; }).sort(function (a, b) { return (b.doneAt || '') < (a.doneAt || '') ? -1 : 1; });
     panelCount('todoH', count('All'));
-    // the list: "All" is one combined collapsible list (each to-do tagged with its section);
-    // a section shows its own collapsible group, and Grid & Compliance / Quoting show one collapsible group per sub-section
-    var list = $('todoList'); list.textContent = '';
-    var blocks = todoTab === 'All' ? [{ key: 'todo:~all', title: 'All to-dos', test: function () { return true; }, tag: true, empty: 'Nothing to do. Add one above, or ask Eltra to.' }]
-      : inTabSecs.map(function (sname) { var p = secParts(sname); return { key: 'todo:' + sname, title: p && todoTab.charAt(0) === '*' ? p.sub : sname, test: function (x) { return x.section === sname; }, empty: 'Nothing in ' + sname + '.' }; });
-    todoKeys = blocks.map(function (bk) { return bk.key; });
-    blocks.forEach(function (bk) {
-      var bOpen = open.filter(bk.test), bDone = showDone ? done.filter(bk.test) : [];
-      var li = document.createElement('li'); li.className = 'tgrp';
-      li.innerHTML = '<button type="button" class="tgh"><span class="car" aria-hidden="true">▸</span><span>' + esc(bk.title) + '</span>' + (bOpen.length ? '<span class="n">' + bOpen.length + '</span>' : '') + '</button><ul class="tlist"></ul>';
-      var hb = li.firstChild, box = li.lastChild, show = function () { var s = isShut(bk.key); li.classList.toggle('shut', s); hb.setAttribute('aria-expanded', s ? 'false' : 'true'); };
-      hb.onclick = function () { setShut(bk.key, !isShut(bk.key)); show(); };
-      show(); list.appendChild(li);
-      if (!bOpen.length) { var e = document.createElement('li'); e.className = 'empty'; e.textContent = bk.empty; box.appendChild(e); }
-      bOpen.concat(bDone).forEach(function (it) { todoItem(box, it, bk.tag); });
+    // the list. "All": one card per main section (Grid & Compliance, Quoting, …) with its sub-sections folded inside;
+    // a main section: one group per sub-section; a single section: its own group. Each shows its open count and a red
+    // badge for anything overdue; ticked to-dos only show with "Show done".
+    var list = $('todoList'); list.textContent = ''; todoKeys = [];
+    var pick = function (arr, test) { return arr.filter(test); };
+    if (todoTab === 'All') {
+      var placed = {};
+      groups.forEach(function (g) {
+        var inG = function (x) { return g.secs.indexOf(x.section) >= 0; };
+        var gOpen = pick(open, inG), gDone = showDone ? pick(done, inG) : [];
+        g.secs.forEach(function (sname) { placed[sname] = true; });
+        var box = todoBlock(list, 'todo:#' + g.name, g.name, gOpen, g.subs ? [] : gDone, { main: true, empty: 'Nothing in ' + g.name + '.', noItems: g.subs });
+        if (!g.subs) return;
+        g.secs.forEach(function (sname) {
+          var inS = function (x) { return x.section === sname; }, so = pick(gOpen, inS), sdn = pick(gDone, inS), p = secParts(sname);
+          if (!so.length && !sdn.length) return;
+          todoBlock(box, 'todo:' + sname, p ? p.sub : 'General', so, sdn, {});
+        });
+        if (!gOpen.length && !gDone.length) { var e = document.createElement('li'); e.className = 'empty'; e.textContent = 'Nothing in ' + g.name + '.'; box.appendChild(e); }
+      });
+      var other = function (x) { return !placed[x.section]; }, oOpen = pick(open, other), oDone = showDone ? pick(done, other) : [];
+      if (oOpen.length || oDone.length) todoBlock(list, 'todo:#~other', 'Other', oOpen, oDone, { main: true, tag: true });
+    } else {
+      inTabSecs.forEach(function (sname) {
+        var p = secParts(sname), inS = function (x) { return x.section === sname; };
+        todoBlock(list, 'todo:' + sname, p && todoTab.charAt(0) === '*' ? p.sub : sname, pick(open, inS), showDone ? pick(done, inS) : [], { main: todoTab.charAt(0) !== '*', empty: 'Nothing in ' + sname + '.' });
+      });
+    }
+    var sd = $('todoShowDone'); sd.textContent = showDone ? 'Hide done' : 'Show done (' + done.length + ')'; sd.setAttribute('aria-pressed', showDone ? 'true' : 'false');
+    renderTodayPage(); renderQuotes(); renderSignedJobsIfPre();
+  }
+  // one collapsible group of to-dos: title, open count, red overdue badge. Open or closed is remembered on this device.
+  // → the inner list (for sub-sections)
+  function todoBlock(into, key, title, openItems, doneItems, o) {
+    o = o || {};
+    var over = openItems.filter(isOverdue).length;
+    var li = document.createElement('li'); li.className = 'tgrp' + (o.main ? ' main' : '');
+    li.innerHTML = '<button type="button" class="tgh"><span class="car" aria-hidden="true">▸</span><span class="grow">' + esc(title) + '</span>' + (over ? '<span class="ob" title="Overdue">' + over + ' overdue</span>' : '') + '<span class="n" title="Open to-dos">' + openItems.length + '</span></button><ul class="tlist"></ul>';
+    var hb = li.firstChild, box = li.lastChild, show = function () { var s2 = isShut(key); li.classList.toggle('shut', s2); hb.setAttribute('aria-expanded', s2 ? 'false' : 'true'); };
+    hb.onclick = function () { setShut(key, !isShut(key)); show(); };
+    show(); into.appendChild(li); todoKeys.push(key);
+    if (!o.noItems) {
+      if (!openItems.length && !doneItems.length && o.empty) { var e = document.createElement('li'); e.className = 'empty'; e.textContent = o.empty; box.appendChild(e); }
+      openItems.concat(doneItems).forEach(function (it) { todoItem(box, it, o.tag); });
+    }
+    return box;
+  }
+  // Quotes and follow-ups page: every open Quoting to-do (proposals to send, follow-ups), by sub-section
+  function renderQuotes() {
+    var list = $('qList'), keys = todoKeys.slice(); list.textContent = '';
+    var q = (todos.items || []).filter(function (x) { return !x.done && mine(x) && /^quoting\b/i.test(x.section || ''); });
+    panelCount('qH', q.length);
+    if (!q.length) { list.innerHTML = '<li class="empty">' + (todosLoaded ? 'No quoting to-dos right now.' : 'Loading…') + '</li>'; todoKeys = keys; return; }
+    var secs = todos.sections.filter(function (sname) { return /^quoting\b/i.test(sname); });
+    q.forEach(function (x) { if (secs.indexOf(x.section) < 0) secs.push(x.section); });
+    var urank = function (x) { var u = todoUrgency(x); return u ? URG[u].rank : 3; };
+    secs.forEach(function (sname) {
+      var its = q.filter(function (x) { return x.section === sname; }).sort(function (a, b) { return urank(a) - urank(b) || ((a.due || '9999') < (b.due || '9999') ? -1 : 1); });
+      if (!its.length) return;
+      var p = secParts(sname);
+      todoBlock(list, 'quote:' + sname, p ? p.sub : sname, its, [], { main: true });
     });
-    var sd = $('todoShowDone'); sd.hidden = !done.length; sd.textContent = showDone ? 'Hide finished' : 'Show finished (' + done.length + ')';
+    todoKeys = keys;   // Collapse all / Expand all on the To-dos page leave these groups alone
+  }
+  // the pre-approval step on the job cards comes from the to-dos, so redraw the cards once the to-dos are in
+  var preSeen = '';
+  function renderSignedJobsIfPre() {
+    var k = (todos.items || []).filter(function (t) { return /dnsp pre.?approval/i.test(t.text || ''); }).map(function (t) { return t.id + (t.done ? '1' : '0'); }).join();
+    if (k !== preSeen && jobsLoaded) { preSeen = k; renderSignedJobs(); }
   }
   function todoItem(list, it, tag) {
       var li = document.createElement('li'), urg = it.done ? '' : todoUrgency(it); li.className = (it.done ? 'done' : '') + (urg ? ' u-' + urg : '');
@@ -1823,7 +2021,7 @@
     $('todoErr').hidden = true;
     return api('todos', { method: 'POST', body: body }).then(function (d) { todos = d; renderTodos(); }).catch(function (e) { $('todoErr').textContent = e.message; $('todoErr').hidden = false; });
   }
-  function loadTodos() { return api('todos').then(function (d) { todos = d; renderTodos(); }).catch(function () {}); }
+  function loadTodos() { return api('todos').then(function (d) { todos = d; todosLoaded = true; renderTodos(); }).catch(function () {}); }
   $('todoForm').onsubmit = function (e) {
     e.preventDefault(); var t = $('todoText').value.trim(); if (!t) return;
     todoCall({ action: 'add', text: t, section: $('todoSec').value, due: $('todoDue').value, owner: $('todoFor').value }).then(function () { $('todoText').value = ''; $('todoDue').value = ''; $('todoText').focus(); });
@@ -1845,9 +2043,10 @@
     CHAT = 'eltra-hud-chat-v1' + (me.user === 'will' ? '' : '-' + me.user);
     chat = load(CHAT, null) || { messages: [], approvals: null, results: {}, decided: {} };
     tick(); setInterval(tick, 1000); setInterval(renderNext, 30000);
+    todoWho = me.user; showPage(pageFromUrl());
     render(); loadToday();
     api('speak').then(gotVoices).catch(function () { voices = null; fillVoices(); });
-    if (/(google|instagram)=connected/.test(location.search)) history.replaceState(null, '', '/');
+    if (/(google|instagram)=connected/.test(location.search)) history.replaceState(null, '', '/' + location.hash);
   }
   api('login').then(function (d) { if (d.loggedIn) { if (d.user) me = { user: d.user, name: d.name }; showApp(); } else showLogin(); }).catch(showLogin);
 })();
