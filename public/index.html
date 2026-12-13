@@ -542,6 +542,112 @@
   .learned { padding: 10px 0 4px; } .learned summary { cursor: pointer; font-weight: 600; font-size: 15px; }
   .learned .lrow { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14.5px; }
   .card pre { white-space: pre-wrap; font: inherit; background: var(--paper); border-radius: 8px; padding: 10px; margin: 8px 0; max-height: 260px; overflow: auto; }
+
+  /* ================= redesign: side menu, one page at a time, white cards ================= */
+  :root { --nav: 240px; --shadow: 0 1px 2px rgba(20,38,61,.05), 0 8px 24px rgba(20,38,61,.07); --yellow: #E0A800; --yellow-soft: #FFF6D6; }
+  .side { position: fixed; top: 0; left: 0; bottom: 0; z-index: 26; width: var(--nav); display: flex; flex-direction: column; gap: 4px; overflow-y: auto;
+    padding: calc(env(safe-area-inset-top, 0px) + 18px) 12px calc(env(safe-area-inset-bottom, 0px) + 16px) max(12px, env(safe-area-inset-left, 0px));
+    background: linear-gradient(180deg, var(--blue-deep), #0F4796); color: #fff; }
+  .slogo { padding: 2px 12px 22px; } .slogo img { height: 30px; width: auto; display: block; }
+  .navi { display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 10px 14px; border-radius: 12px; color: rgba(255,255,255,.86); text-decoration: none; font-size: 16px; font-weight: 600; line-height: 1.2; }
+  .navi svg { width: 21px; height: 21px; flex: none; }
+  .navi:hover { background: rgba(255,255,255,.12); color: #fff; }
+  .navi[aria-current="page"] { background: #fff; color: var(--blue-deep); box-shadow: 0 6px 18px rgba(0,0,0,.18); }
+  .navi .nb { margin-left: auto; font-size: 12.5px; font-weight: 700; background: var(--red); color: #fff; border-radius: 999px; padding: 1px 8px; min-width: 22px; text-align: center; }
+  .navi .nb:empty { display: none; }
+  .navi .nb.info { background: rgba(255,255,255,.22); } .navi[aria-current="page"] .nb.info { background: var(--blue-soft); color: var(--blue-deep); }
+  .sfoot { margin: auto 12px 0; padding-top: 18px; font-size: 12.5px; color: rgba(255,255,255,.55); }
+  .navscrim { position: fixed; inset: 0; z-index: 25; border: 0; background: rgba(11,30,54,.4); }
+  #appView > header.status, #appView > main { margin-left: var(--nav); }
+  header.status .wrap { min-height: 62px; }
+  .htitle { font-family: var(--head); font-weight: 700; font-size: 22px; white-space: nowrap; }
+  .menubtn, header.status .logo, .dock .dockmenu { display: none; }
+  @media (max-width: 900px) {
+    .side { width: min(290px, 86vw); transform: translateX(-105%); transition: transform .2s ease; visibility: hidden; }
+    .side.open { transform: none; visibility: visible; box-shadow: 12px 0 40px rgba(0,0,0,.28); }
+    #appView > header.status, #appView > main { margin-left: 0; }
+    .menubtn { display: grid; } .dock .dockmenu { display: grid; }
+    .htitle { font-size: 20px; }
+  }
+  @media (max-width: 560px) { header.status .wrap { gap: 8px 12px; } .htitle { flex: 1; overflow: hidden; text-overflow: ellipsis; } #sysPill span { display: none; } #sysPill { padding: 6px 10px; } #gearBtn { display: none; } }
+  main.wrap { padding-top: 28px; gap: 0; }
+  .page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .phead p { font-size: 15.5px; }
+  /* one consistent look: white cards with soft shadows */
+  .hud { border-color: #E3EAF3; border-radius: 16px; box-shadow: var(--shadow); }
+  .hud.next { box-shadow: 0 10px 30px rgba(31,111,224,.28); }
+  .hh { padding: 16px 20px; } .hb { padding: 4px 20px 18px; }
+  .hh h2 .impn { font-size: 13px; font-weight: 700; color: var(--muted); background: var(--paper); border-radius: 999px; padding: 2px 9px; vertical-align: 2px; font-family: var(--sans); }
+  .hh h2 .impn:empty { display: none; }
+  .btn { border-radius: 10px; }
+  .copy.golink { text-decoration: none; display: inline-block; padding: 4px 12px; white-space: nowrap; }
+  /* Today */
+  .tgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; align-items: start; }
+  @media (max-width: 900px) { .tgrid { grid-template-columns: minmax(0, 1fr); } }
+  .tcard .hb { max-height: 440px; overflow-y: auto; }
+  .tcard .tlist li.tgrp { border-top: 0; }
+  .tline { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); }
+  .tline:first-child { border-top: 0; }
+  .tline time { font-family: var(--head); font-weight: 600; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .tline .t { font-weight: 600; overflow-wrap: anywhere; } .tline .t a { color: var(--ink); text-decoration: none; } .tline .t a:hover { color: var(--blue); }
+  .tline .d { font-size: 14px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 2px 12px; overflow-wrap: anywhere; }
+  .tline.inst { border-left: 4px solid var(--green); padding-left: 10px; background: var(--green-soft); border-radius: 10px; margin: 4px 0; border-top: 0; }
+  .tline.past { opacity: .5; }
+  .jneed { display: grid; gap: 6px; width: 100%; padding: 12px 0; border: 0; border-top: 1px solid var(--line); background: none; font: inherit; text-align: left; color: var(--ink); cursor: pointer; }
+  .jneed:first-child { border-top: 0; }
+  .jneed:hover b { color: var(--blue); }
+  .jneed .r1 { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; } .jneed small { color: var(--muted); font-size: 13.5px; }
+  .chipz { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chipz span { font-size: 12.5px; font-weight: 700; border-radius: 999px; padding: 2px 10px; background: var(--amber-soft); color: var(--amber); }
+  .chipz span.red { background: var(--red-soft); color: var(--red); }
+  .more-note { font-size: 14px; color: var(--muted); padding: 10px 0 0; margin: 0; }
+  /* To-dos: Will / Ethan tabs, main sections with sub-sections, overdue badges */
+  .whotabs { display: flex; gap: 0; padding: 0 20px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .whotabs button { font: inherit; font-size: 16px; font-weight: 700; color: var(--muted); background: none; border: 0; border-bottom: 3px solid transparent; padding: 12px 18px 10px; min-height: 48px; cursor: pointer; }
+  .whotabs button:hover { color: var(--ink); }
+  .whotabs button[aria-pressed="true"] { color: var(--blue); border-bottom-color: var(--blue); }
+  .tlist > li.tgrp.main { margin-top: 12px; border: 1px solid var(--line); border-radius: 14px; padding: 2px 14px 6px; background: #FBFCFE; }
+  .tlist > li.tgrp.main > .tgh { font-family: var(--head); font-size: 19px; min-height: 48px; }
+  .tgh .ob { font-size: 12.5px; font-weight: 700; color: #fff; background: var(--red); border-radius: 999px; padding: 1px 9px; }
+  .tgh .grow { flex: 1; }
+  .tlist li.u-red .due, .tlist li.u-red .due.over { color: var(--red); }
+  .tlist li.u-yellow { background: linear-gradient(90deg, var(--yellow-soft), transparent 40%); }
+  .tlist li.u-red { background: linear-gradient(90deg, var(--red-soft), transparent 40%); }
+  .tlist li.u-yellow { border-left-color: var(--yellow); }
+  .tcoll { flex-wrap: wrap; } .tcoll #todoShowDone { margin-right: auto; } .tcoll #todoShowDone[aria-pressed="true"] { background: var(--blue-soft); }
+  /* Jobs: one card per job with a progress strip */
+  .sj { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 16px; padding-top: 10px; }
+  .sj > li, .sj > li:last-child { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; background: #fff; box-shadow: 0 1px 2px rgba(20,38,61,.04); display: grid; gap: 8px; align-content: start; }
+  .sj > li.flash { box-shadow: 0 0 0 3px var(--blue-line); }
+  .sj .r1 { font-size: 17px; font-family: var(--head); }
+  .sj .meta2 { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; color: var(--muted); }
+  .sj .meta2 b { color: var(--ink); font-weight: 600; }
+  .prog { list-style: none; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 3px; margin: 4px 0 0; padding: 0; }
+  .prog li { display: grid; gap: 4px; align-content: start; font-size: 11px; line-height: 1.15; color: var(--dim); text-align: center; -webkit-hyphens: auto; hyphens: auto; overflow-wrap: break-word; min-width: 0; }
+  @media (max-width: 560px) { .prog { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 8px; } .prog li { font-size: 12px; } }
+  .prog li::before { content: ""; height: 7px; border-radius: 4px; background: var(--line); }
+  .prog li.ok { color: var(--green); font-weight: 600; } .prog li.ok::before { background: var(--green); }
+  .prog li.nx { color: var(--amber); font-weight: 600; } .prog li.nx::before { background: #F3C16B; }
+  .sj .pdone { font-size: 13px; color: var(--muted); }
+  .sj .f { margin-top: 2px; }
+  /* Improvements: grouped by status */
+  .impg { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 8px; }
+  .impg > .tgh { font-family: var(--head); font-size: 18px; }
+  .impg.shut > :not(.tgh) { display: none; }
+  .imp .tt .itx { display: grid; min-width: 0; }
+  .imp .tt .itx small { font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+  .imp .tt { align-items: flex-start; } .imp .tt .car { margin-top: 5px; }
+  details.impold > summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--blue); padding: 8px 0; }
+  /* Settings page (was the settings drawer) */
+  .setpage { padding: 4px 20px 22px; max-width: 680px; }
+  @media (max-width: 560px) {
+    .tlist li { grid-template-columns: 28px minmax(0, 1fr) 36px; row-gap: 4px; }
+    .tlist li > .tt { grid-column: 2; grid-row: 1; } .tlist li > .due { grid-column: 2; grid-row: 2; white-space: normal; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tlist li > .x { grid-column: 3; grid-row: 1; } .tlist li > input[type=checkbox] { grid-row: 1; align-self: start; margin-top: 3px; }
+    .next { padding: 18px; gap: 12px; } .reactor { width: 112px; height: 112px; } .reactor .big { font-size: 28px; }
+    .stat { padding: 12px 14px; } .stat b { font-size: 30px; }
+  }
+  @media (max-width: 560px) { .imp .tt .itx small { white-space: normal; } .whotabs { padding: 0 8px; } .whotabs button { flex: 1; padding: 12px 8px 10px; } .hh { padding: 14px 16px; } .hb { padding: 4px 16px 16px; } }
 </style>
 </head>
 <body>
@@ -557,13 +663,28 @@
 </div>
 
 <div id="appView" hidden>
+<nav class="side" id="sideNav" aria-label="Pages">
+  <div class="slogo"><img src="logo.png" alt="Eltra Energy"></div>
+  <a class="navi" href="#/today" data-page="today"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/></svg><span>Today</span><b class="nb" id="nbToday"></b></a>
+  <a class="navi" href="#/todos" data-page="todos"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg><span>To-dos</span><b class="nb" id="nbTodos"></b></a>
+  <a class="navi" href="#/jobs" data-page="jobs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span>Jobs</span><b class="nb" id="nbJobs"></b></a>
+  <a class="navi" href="#/quotes" data-page="quotes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg><span>Quotes and follow-ups</span><b class="nb" id="nbQuotes"></b></a>
+  <a class="navi" href="#/content" data-page="content"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg><span>Content schedule</span></a>
+  <a class="navi" href="#/improve" data-page="improve"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg><span>Improvements</span><b class="nb" id="nbImprove"></b></a>
+  <a class="navi" href="#/settings" data-page="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg><span>Settings</span></a>
+  <p class="sfoot">Eltra Energy · Melbourne</p>
+</nav>
+<button type="button" class="navscrim" id="navScrim" aria-label="Close menu" hidden></button>
 <header class="status"><div class="wrap">
+  <button type="button" class="iconbtn menubtn" id="menuBtn" aria-label="Menu" aria-controls="sideNav" aria-expanded="false" title="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="22" height="22" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
   <div class="logo"><img src="logo.png" alt="Eltra Energy"></div>
+  <span class="htitle" id="pageTitle">Today</span>
   <button type="button" class="pill" id="sysPill" title="Connections"><i class="dot"></i><span>Checking systems…</span></button>
   <div class="hright"><span class="clock" id="clock">--:--</span><button type="button" class="iconbtn" id="sleepBtn" aria-label="Sleep" title="Sleep (say “Hey Eltra” to wake her)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button><button type="button" class="iconbtn" id="gearBtn" aria-label="Settings" title="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>
 </div></header>
 
 <main class="wrap">
+<div class="page" id="pg-today" data-page="today">
   <div class="hello">
     <h1 id="greet">Good day, Will.</h1>
     <p id="today"></p>
@@ -594,10 +715,31 @@
       </div>
     </section>
   </div>
+  <div class="tgrid">
+    <section class="hud tcard" data-fixed aria-labelledby="tdCalH">
+      <div class="hh"><h2 id="tdCalH">Today’s calendar and installs <span class="impn" id="tdCalN"></span></h2><small><a href="#/jobs" class="copy golink">Jobs ›</a></small></div>
+      <div class="hb"><div id="tdCal"><div class="skel"></div><div class="skel"></div></div></div>
+    </section>
+    <section class="hud tcard" data-fixed aria-labelledby="tdTodoH">
+      <div class="hh"><h2 id="tdTodoH">Urgent and overdue to-dos <span class="impn" id="tdTodoN"></span></h2><small><a href="#/todos" class="copy golink">All to-dos ›</a></small></div>
+      <div class="hb"><ul class="tlist" id="tdTodos"><li class="empty">Loading…</li></ul></div>
+    </section>
+    <section class="hud tcard" data-fixed aria-labelledby="tdFollowH">
+      <div class="hh"><h2 id="tdFollowH">Proposals awaiting follow-up <span class="impn" id="tdFollowN"></span></h2><small><a href="#/quotes" class="copy golink">Quotes ›</a></small></div>
+      <div class="hb"><ul class="tlist" id="tdFollow"><li class="empty">Loading…</li></ul></div>
+    </section>
+    <section class="hud tcard" data-fixed aria-labelledby="tdJobsH">
+      <div class="hh"><h2 id="tdJobsH">Jobs needing action <span class="impn" id="tdJobsN"></span></h2><small><a href="#/jobs" class="copy golink">All jobs ›</a></small></div>
+      <div class="hb"><div id="tdJobs"><div class="skel"></div></div></div>
+    </section>
+  </div>
 
-
-  <section class="hud todo" aria-labelledby="todoH">
-    <div class="hh"><h2 id="todoH">To do</h2><small><span class="seg2" id="todoWho" role="group" aria-label="Whose to-dos"><button type="button" data-who="mine" aria-pressed="true">Mine</button><button type="button" data-who="will" aria-pressed="false">Will</button><button type="button" data-who="ethan" aria-pressed="false">Ethan</button><button type="button" data-who="all" aria-pressed="false">Everyone</button></span><button type="button" class="copy" id="todoEditSec">Edit sections</button></small></div>
+</div>
+<div class="page" id="pg-todos" data-page="todos" hidden>
+  <div class="hello phead"><h1>To-dos</h1><p>Will’s and Ethan’s lists, by section. Red is urgent, yellow is soon, green can wait.</p></div>
+  <section class="hud todo" data-fixed aria-labelledby="todoH">
+    <div class="hh"><h2 id="todoH">All to-dos <span class="impn" data-pcount></span></h2><small><button type="button" class="copy" id="todoEditSec">Edit sections</button></small></div>
+    <div class="whotabs" id="todoWho" role="group" aria-label="Whose to-dos"><button type="button" data-who="will" aria-pressed="false">Will</button><button type="button" data-who="ethan" aria-pressed="false">Ethan</button><button type="button" data-who="all" aria-pressed="false">Everyone</button></div>
     <div class="hb">
       <div class="ttabs" id="todoTabs" role="group" aria-label="To-do sections"></div>
       <div class="ttabs tsubs" id="todoSubs" role="group" aria-label="Sub-sections" hidden></div>
@@ -608,13 +750,51 @@
         <label><span class="sr">Due date (optional)</span><input type="date" id="todoDue"></label>
         <button class="btn" type="submit">Add</button>
       </form>
-      <div class="tcoll"><button type="button" class="copy" id="todoCollapse">Collapse all</button><button type="button" class="copy" id="todoExpand">Expand all</button></div>
+      <div class="tcoll"><button type="button" class="copy" id="todoShowDone" aria-pressed="false">Show done</button><button type="button" class="copy" id="todoCollapse">Collapse all</button><button type="button" class="copy" id="todoExpand">Expand all</button></div>
       <ul class="tlist" id="todoList" aria-live="polite"></ul>
-      <button type="button" class="tshow" id="todoShowDone" hidden></button>
       <p class="note err" id="todoErr" role="alert" hidden></p>
     </div>
   </section>
-  <section class="hud content" aria-labelledby="contH">
+</div>
+<div class="page" id="pg-jobs" data-page="jobs" hidden>
+  <div class="hello phead"><h1>Jobs</h1><p>Every signed job, from signing to invoice paid.</p></div>
+  <section class="hud" id="sjBox" data-fixed aria-labelledby="sjH">
+    <div class="hh"><h2 id="sjH">Signed jobs <span class="impn" data-pcount></span></h2><small id="sjStamp">Deposit, invoice and compliance dates</small></div>
+    <div class="sjtools" id="sjTools" hidden><button type="button" class="tdraft" id="sjCheck" title="Merge Day 1 / Day 2 jobs, link Active Jobs folders and add any missing deposit, invoice, CES and commissioning to-dos">Tidy &amp; check jobs now</button><span class="vhint" id="sjCheckMsg"></span></div>
+    <div class="sjrep" id="sjReport" hidden></div>
+    <div class="hb" id="sjobs"><div class="skel"></div></div>
+  </section>
+  <div class="cols">
+    <section class="hud" aria-labelledby="calH">
+      <div class="hh"><h2 id="calH">Schedule</h2><small id="calStamp"></small></div>
+      <div class="hb" id="cal"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+    </section>
+    <section class="hud" id="jobsBox" aria-labelledby="jobH">
+      <div class="hh"><h2 id="jobH">Jobs</h2><small>ServiceM8, next 7 days</small></div>
+      <div class="hb" id="jobs"></div>
+    </section>
+  </div>
+</div>
+<div class="page" id="pg-quotes" data-page="quotes" hidden>
+  <div class="hello phead"><h1>Quotes and follow-ups</h1><p>Proposals to send, follow-ups, leads and email.</p></div>
+  <section class="hud" data-fixed aria-labelledby="qH">
+    <div class="hh"><h2 id="qH">Quoting to-dos <span class="impn" data-pcount></span></h2><small>Proposals to send and follow-ups</small></div>
+    <div class="hb"><ul class="tlist" id="qList"><li class="empty">Loading…</li></ul></div>
+  </section>
+  <div class="cols">
+    <section class="hud" id="leadsBox" aria-labelledby="leadH">
+      <div class="hh"><h2 id="leadH">Leads</h2><small>GoHighLevel</small></div>
+      <div class="hb" id="leads"></div>
+    </section>
+    <section class="hud" aria-labelledby="mailH">
+      <div class="hh"><h2 id="mailH">Email</h2><small id="mailStamp"></small></div>
+      <div class="hb" id="mail"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+    </section>
+  </div>
+</div>
+<div class="page" id="pg-content" data-page="content" hidden>
+  <div class="hello phead"><h1>Content schedule</h1><p>Instagram posts planned, drafted and posted.</p></div>
+  <section class="hud content" data-fixed aria-labelledby="contH">
     <div class="hh"><h2 id="contH">Content schedule</h2><small><button type="button" class="copy" id="contWorks">What’s working</button><button type="button" class="copy" id="contSet">Settings</button></small></div>
     <div class="hb">
       <div class="cbar"><p class="note" id="contStatus"></p><button type="button" class="btn sm" id="contAddBtn">Add my own idea</button></div>
@@ -639,8 +819,11 @@
       <div class="note works" id="contWorksBox" hidden></div>
     </div>
   </section>
+</div>
+<div class="page" id="pg-improve" data-page="improve" hidden>
+  <div class="hello phead"><h1>Improvements</h1><p>Eltra’s ideas, from waiting for approval to live.</p></div>
   <section class="hud improve" aria-labelledby="impH" id="impPanel" hidden>
-    <div class="hh"><h2 id="impH"><button type="button" class="imptog" id="impToggle" aria-expanded="true" aria-controls="impBody"><span class="car" aria-hidden="true">▸</span><span class="impt">Eltra’s improvement ideas</span> <span class="impn" id="impCount"></span></button></h2><small><span id="impLearnedCount"></span><label class="impdone"><input type="checkbox" id="impShowDone"> Show completed</label></small></div>
+    <div class="hh"><h2 id="impH"><button type="button" class="imptog" id="impToggle" aria-expanded="true" aria-controls="impBody"><span class="car" aria-hidden="true">▸</span><span class="impt">Eltra’s improvement ideas</span> <span class="impn" id="impCount"></span></button></h2><small><span id="impLearnedCount"></span></small></div>
     <div class="hb" id="impBody">
       <div class="impup" id="impUp" hidden>
         <button type="button" class="btn no sm" id="impUpBtn" aria-expanded="false" aria-controls="impUpForm">Install an update</button>
@@ -655,64 +838,13 @@
       <div id="impList"></div>
     </div>
   </section>
-  <div class="cols">
-    <section class="hud" aria-labelledby="calH">
-      <div class="hh"><h2 id="calH">Schedule</h2><small id="calStamp"></small></div>
-      <div class="hb" id="cal"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
-    </section>
-    <section class="hud" aria-labelledby="mailH">
-      <div class="hh"><h2 id="mailH">Email</h2><small id="mailStamp"></small></div>
-      <div class="hb" id="mail"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
-    </section>
-  </div>
-
-  <div class="cols">
-    <section class="hud" id="leadsBox" aria-labelledby="leadH">
-      <div class="hh"><h2 id="leadH">Leads</h2><small>GoHighLevel</small></div>
-      <div class="hb" id="leads"></div>
-    </section>
-    <section class="hud" id="jobsBox" aria-labelledby="jobH">
-      <div class="hh"><h2 id="jobH">Jobs</h2><small>ServiceM8, next 7 days</small></div>
-      <div class="hb" id="jobs"></div>
-    </section>
-  </div>
-
-  <section class="hud" id="sjBox" aria-labelledby="sjH">
-    <div class="hh"><h2 id="sjH">Signed jobs</h2><small id="sjStamp">Deposit, invoice and compliance dates</small></div>
-    <div class="sjtools" id="sjTools" hidden><button type="button" class="tdraft" id="sjCheck" title="Merge Day 1 / Day 2 jobs, link Active Jobs folders and add any missing deposit, invoice, CES and commissioning to-dos">Tidy &amp; check jobs now</button><span class="vhint" id="sjCheckMsg"></span></div>
-    <div class="sjrep" id="sjReport" hidden></div>
-    <div class="hb" id="sjobs"><div class="skel"></div></div>
-  </section>
-
-  <section class="hud" id="whkBox" aria-labelledby="whkH" hidden>
-    <div class="hh"><h2 id="whkH">Pylon webhook log</h2><small>Latest 20</small></div>
-    <div class="hb" id="whk"></div>
-  </section>
-</main>
-<div class="dock" aria-label="Eltra">
-  <button type="button" class="orb" id="orb" data-state="idle" aria-label="Talk">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
-      </button>
-  <div class="dtext"><div><b>Eltra</b> <span id="vState" aria-live="polite">Ready</span></div><div id="vHint">Tap and talk. It sends when you stop.</div></div>
-  <button type="button" class="chatbtn" id="chatBtn" aria-label="Open chat" title="Chat"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></button>
+  <p class="note" id="impEmpty" hidden>No improvement ideas yet.</p>
 </div>
-<button type="button" class="scrim" id="scrim" aria-label="Close panel" hidden></button>
-<aside class="drawer" id="chatDrawer" aria-label="Chat with Eltra" hidden>
-  <div class="dhead"><h2>Eltra</h2><span class="dtools"><button type="button" class="copy" id="stop" hidden>Stop</button><button type="button" class="copy" id="clear">New chat</button><button type="button" class="xbtn" data-close aria-label="Close chat">×</button></span></div>
-  <div class="log" id="log" aria-live="polite"></div>
-  <div class="chips" id="chips">
-        <button type="button" data-say="Brief me on today and anything I need to deal with.">Brief me</button>
-        <button type="button" data-say="Which emails need a reply from me?">Emails to answer</button>
-        <button type="button" data-say="Tell me about my next appointment and draft a confirmation email to the customer.">Prep next visit</button>
-        <button type="button" data-say="Which leads need following up?">Leads to chase</button>
-        <button type="button" data-say="What jobs are booked this week?">Jobs this week</button>
-      </div>
-  <div class="attlist" id="attList" hidden></div>
-  <form class="ask" id="askForm"><button type="button" class="attbtn" id="attBtn" aria-label="Attach a photo or PDF" title="Attach a photo or PDF"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button><input type="file" id="attFile" accept="image/*,application/pdf" multiple hidden><input id="askIn" type="text" autocomplete="off" placeholder="Ask Eltra anything…" aria-label="Message"><button type="submit" class="btn" id="sendBtn">Send</button></form>
-</aside>
-<aside class="drawer" id="setDrawer" aria-label="Settings" hidden>
-  <div class="dhead"><h2>Settings</h2><button type="button" class="xbtn" data-close aria-label="Close settings">×</button></div>
-  <div class="dbody">
+<div class="page" id="pg-settings" data-page="settings" hidden>
+  <div class="hello phead"><h1>Settings</h1><p>Voice, DNSP portals, stock lead times, connections and your account.</p></div>
+  <section class="hud" data-fixed aria-labelledby="setH">
+    <div class="hh"><h2 id="setH">Voice, portals and account</h2></div>
+    <div class="dbody setpage">
     <h3>Voice</h3>
     <div class="vopts">
         <label><input type="checkbox" id="speak" checked> Speak replies</label>
@@ -747,6 +879,34 @@
     <label class="chk" style="display:flex;gap:8px;align-items:center;font-size:14.5px;margin-bottom:10px"><input type="checkbox" id="clearOnOut"> Clear this device’s chat when I log out</label>
     <button type="button" class="btn no" id="logout">Log out</button>
   </div>
+  </section>
+  <section class="hud" id="whkBox" aria-labelledby="whkH" hidden>
+    <div class="hh"><h2 id="whkH">Pylon webhook log</h2><small>Latest 20</small></div>
+    <div class="hb" id="whk"></div>
+  </section>
+</div>
+</main>
+<div class="dock" aria-label="Eltra">
+  <button type="button" class="chatbtn dockmenu" id="dockMenu" aria-label="Menu" aria-controls="sideNav" title="Menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <button type="button" class="orb" id="orb" data-state="idle" aria-label="Talk">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
+  <div class="dtext"><div><b>Eltra</b> <span id="vState" aria-live="polite">Ready</span></div><div id="vHint">Tap and talk. It sends when you stop.</div></div>
+  <button type="button" class="chatbtn" id="chatBtn" aria-label="Open chat" title="Chat"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></button>
+</div>
+<button type="button" class="scrim" id="scrim" aria-label="Close panel" hidden></button>
+<aside class="drawer" id="chatDrawer" aria-label="Chat with Eltra" hidden>
+  <div class="dhead"><h2>Eltra</h2><span class="dtools"><button type="button" class="copy" id="stop" hidden>Stop</button><button type="button" class="copy" id="clear">New chat</button><button type="button" class="xbtn" data-close aria-label="Close chat">×</button></span></div>
+  <div class="log" id="log" aria-live="polite"></div>
+  <div class="chips" id="chips">
+        <button type="button" data-say="Brief me on today and anything I need to deal with.">Brief me</button>
+        <button type="button" data-say="Which emails need a reply from me?">Emails to answer</button>
+        <button type="button" data-say="Tell me about my next appointment and draft a confirmation email to the customer.">Prep next visit</button>
+        <button type="button" data-say="Which leads need following up?">Leads to chase</button>
+        <button type="button" data-say="What jobs are booked this week?">Jobs this week</button>
+      </div>
+  <div class="attlist" id="attList" hidden></div>
+  <form class="ask" id="askForm"><button type="button" class="attbtn" id="attBtn" aria-label="Attach a photo or PDF" title="Attach a photo or PDF"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button><input type="file" id="attFile" accept="image/*,application/pdf" multiple hidden><input id="askIn" type="text" autocomplete="off" placeholder="Ask Eltra anything…" aria-label="Message"><button type="submit" class="btn" id="sendBtn">Send</button></form>
 </aside>
 </div>
 <div class="vtoast" id="voiceToast" role="status" aria-live="polite" hidden></div>
