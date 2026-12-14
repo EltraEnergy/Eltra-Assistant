@@ -25,7 +25,7 @@
 //  • CES to-do due the day after the last install day; 3 days after that with no signed-off CES email → "Chase inspector
 //    for signed-off CES: <customer>" (Will). The DNSP commissioning to-do comes when the signed-off CES arrives (fallback
 //    2 weeks after the install), with the commissioning details checked in Pylon (dnsp_task_pack) and noted on it
-//  • commissioning, STC or final invoice to-do 3+ days overdue → a red alert to-do for Will; "Book the install date" 3+ days
+//  • commissioning, STC or final invoice to-do 3+ days overdue → that to-do turns red (no copy); "Book the install date" 3+ days
 //    overdue and "Send Pylon proposal" 48 hours after the visit turn red
 //  • stock is ordered (Ethan) when the install date is confirmed or the job is signed with its deposit in, whichever is
 //    first, using the brand's lead time from Settings; a week before the install an open stock to-do turns red (backstop)
@@ -1007,22 +1007,23 @@ async function commissioningPack(jb, ctx) {
   } catch (e) { console.log('commissioning pack failed', jb.name, e.message); return { note: 'Eltra couldn’t prepare the commissioning details just now (' + String(e.message || e).slice(0, 120) + '). ' + how }; }
 }
 // Red flags (once per to-do):
-//  • a commissioning, STC or final invoice to-do 3+ days overdue → a red alert to-do for Will (ticked off with it)
+//  • a commissioning, STC or final invoice to-do 3+ days overdue → the to-do itself turns red (no "Overdue 3+ days:" copy;
+//    Will asked for that so the list isn't clogged with doubles). Old open copies are ticked off and their original turned red.
 //  • "Book the install date with …" 3+ days overdue → red (the dashboard shows a Propose date button)
 //  • "Send Pylon proposal …" still open 48 hours after the visit → red
 const OVERDUE_RE = /dnsp commissioning notice|^\s*lodge the stcs?\b|^\s*send (final )?invoice to\b/i;
 async function overdueAlerts(todos, today, added) {
   const items = todos.items, cut = melbToday(-3);
-  for (const a of items.filter((t) => t.meta && t.meta.kind === 'overduealert' && !t.done)) {   // the original's done (or gone): tick the alert
+  // the old "Overdue 3+ days: …" copies: tick them off; the original (if still open) is turned red below instead
+  for (const a of items.filter((t) => t.meta && t.meta.kind === 'overduealert' && !t.done)) {
     const of = items.find((t) => t.id === a.meta.of);
-    if (!of || of.done) { await updateTodo(a.id, { done: true, append_note: 'Ticked off by Eltra: ' + (of ? 'done' : 'the to-do was removed') + '.' }); a.done = true; }
+    await updateTodo(a.id, { done: true, append_note: 'Ticked off by Eltra: ' + (!of ? 'the to-do was removed' : of.done ? 'done' : 'the original to-do is now marked red instead') + '.' }); a.done = true;
   }
   for (const t of items.slice()) {
     if (t.done) continue;
-    if (OVERDUE_RE.test(t.text || '') && t.due && t.due <= cut && !(t.meta && t.meta.kind === 'overduealert')) {
-      if (items.some((x) => x.meta && x.meta.kind === 'overduealert' && x.meta.of === t.id)) continue;
-      const a = await addTodo({ owner: 'will', section: t.section, text: 'Overdue 3+ days: ' + t.text, due: today, urgency: 'red', ref: t.ref || '', note: 'Due ' + t.due + (t.owner && t.owner !== 'will' ? ', for ' + (t.owner === 'ethan' ? 'Ethan' : 'the team') : '') + '. Ticks itself off when that to-do is done.', meta: { kind: 'overduealert', of: t.id, customer: (t.meta && t.meta.customer) || customerOf(t) } });
-      items.push(a); added.push(a);
+    if (t.meta && t.meta.kind === 'overduealert') continue;
+    if (OVERDUE_RE.test(t.text || '') && t.due && t.due <= cut) {
+      if (t.urgency !== 'red') { await updateTodo(t.id, { urgency: 'red', append_note: '3+ days overdue (was due ' + t.due + ').' }); t.urgency = 'red'; }
       continue;
     }
     if (/^\s*book the install date with\b/i.test(t.text || '') && t.due && t.due <= cut && t.urgency !== 'red') {
