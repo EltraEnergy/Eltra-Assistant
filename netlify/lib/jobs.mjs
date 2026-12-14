@@ -106,6 +106,11 @@ export async function syncPreApprovals(d, todos) {
 // rebateNeeded / financeNeeded are the two checkboxes set at signing (each adds a to-do for Will).
 export const JOB_DATES = { deposit_received: 'depositReceived', invoice_sent: 'invoiceSent', invoice_paid: 'invoicePaid', stcs_lodged: 'stcsLodged', commissioned: 'commissioned' };
 export const JOB_TICKS = { rebate_needed: 'rebateNeeded', finance_needed: 'financeNeeded' };
+// Steps that otherwise only fill in automatically, ticked by hand (Will asked for this): the day each was done. A date
+// set here wins over the automatic state (the Pylon signing, the ticked pre-approval to-do, the install date passing,
+// the CES scan); "no" marks the step not done even when the automatic state says it is (j.stepOff). Clearing ('') goes
+// back to the automatic state. Nothing in the automations writes these, so they can't undo a hand-set value.
+export const JOB_STEPS = { signed: 'signedOn', preapproval_granted: 'preapprovalGranted', installed: 'installedOn', signed_off_ces: 'signedOffCes' };
 // apply { deposit_received: '25/11' | '' | 'today', …, rebate_needed: true } to a job. → list of what changed (for the reply)
 export function updateJobFields(j, patch) {
   const changed = [];
@@ -115,6 +120,21 @@ export function updateJobFields(j, patch) {
     const v = !raw || /^(none|clear|no|not yet|-)$/i.test(raw) ? '' : /^(today|now|yes|done)$/i.test(raw) ? melbToday(0) : parseDay(raw);
     if (v === null) throw new Error('I couldn’t read the ' + k.replace(/_/g, ' ') + ' date. Try 25/11 or 2026-11-25.');
     if ((j[f] || '') !== v) { if (v) j[f] = v; else delete j[f]; changed.push(k); }
+  }
+  for (const [k, f] of Object.entries(JOB_STEPS)) {
+    if (patch[k] === undefined || patch[k] === null) continue;
+    const raw = String(patch[k]).trim(), off = /^(no|not done|not yet|false|untick)$/i.test(raw);
+    const v = off || !raw || /^(none|clear|-)$/i.test(raw) ? ''
+      : k === 'installed' && /^(yes|done|true)$/i.test(raw) ? (j.installDate && j.installDate <= melbToday(0) ? j.installDate : melbToday(0))   // ticked: the install day
+      : /^(today|now|yes|done|true)$/i.test(raw) ? melbToday(0) : parseDay(raw);
+    if (v === null) throw new Error('I couldn’t read the ' + k.replace(/_/g, ' ') + ' date. Try 25/11 or 2026-11-25.');
+    const wasOff = !!(j.stepOff && j.stepOff[f]);
+    if ((j[f] || '') !== v || wasOff !== off) {
+      if (v) j[f] = v; else delete j[f];
+      const so = { ...(j.stepOff || {}) }; if (off) so[f] = true; else delete so[f];
+      if (Object.keys(so).length) j.stepOff = so; else delete j.stepOff;
+      changed.push(k);
+    }
   }
   for (const [k, f] of Object.entries(JOB_TICKS)) {
     if (patch[k] === undefined || patch[k] === null) continue;
@@ -181,7 +201,7 @@ export function mergeDuplicateJobs(d) {
     const days = list.map((j) => j.installDate).filter(Boolean).sort();
     for (const j of list) {
       if (j === keep) continue;
-      for (const f of [...Object.values(JOB_DATES), 'kit', 'projectId', 'folderId', 'folderUrl', 'folderFrom', 'folderDone', 'commTodoId', 'cesAt', 'cesNumber']) if (!keep[f] && j[f]) keep[f] = j[f];
+      for (const f of [...Object.values(JOB_DATES), ...Object.values(JOB_STEPS), 'kit', 'projectId', 'folderId', 'folderUrl', 'folderFrom', 'folderDone', 'commTodoId', 'cesAt', 'cesNumber']) if (!keep[f] && j[f]) keep[f] = j[f];
       for (const f of Object.values(JOB_TICKS)) if (j[f]) keep[f] = true;
       keep.flags = { ...(j.flags || {}), ...(keep.flags || {}) };
       drop.add(j);
@@ -207,7 +227,7 @@ export async function mergeFreshJobs(d) {
     const j = d.list.find((x) => x.id === f.id);
     if (!j) { if (!d.removed || !d.removed.has(f.id)) d.list.push(f); continue; }
     if (f.editedAt && (!j.editedAt || f.editedAt > j.editedAt)) {
-      for (const k of [...Object.values(JOB_DATES), ...Object.values(JOB_TICKS)]) { if (f[k]) j[k] = f[k]; else delete j[k]; }
+      for (const k of [...Object.values(JOB_DATES), ...Object.values(JOB_TICKS), ...Object.values(JOB_STEPS), 'stepOff']) { if (f[k]) j[k] = f[k]; else delete j[k]; }
       j.editedAt = f.editedAt;
     }
     if (f.cesAt && !j.cesAt) { j.cesAt = f.cesAt; if (f.cesNumber) j.cesNumber = f.cesNumber; }

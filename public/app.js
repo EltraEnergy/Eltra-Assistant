@@ -1181,7 +1181,9 @@
   };
 
   // ================= Signed jobs (process audit): deposit, invoice and compliance dates =================
-  var SJ_FIELDS = [['depositReceived', 'deposit_received', 'Deposit received'], ['invoiceSent', 'invoice_sent', 'Final invoice sent'], ['invoicePaid', 'invoice_paid', 'Invoice paid'], ['stcsLodged', 'stcs_lodged', 'STCs lodged'], ['commissioned', 'commissioned', 'Commissioned']];
+  // the date fields on each job card. The steps that also fill in automatically (pre-approval, installed, CES) show the
+  // automatic day with a dashed border until one is set by hand; clearing one marks the step not done.
+  var SJ_FIELDS = [['depositReceived', 'deposit_received', 'Deposit received'], ['preapprovalGranted', 'preapproval_granted', 'Pre-approval granted', 1], ['installedOn', 'installed', 'Installed', 1], ['invoiceSent', 'invoice_sent', 'Final invoice sent'], ['invoicePaid', 'invoice_paid', 'Invoice paid'], ['stcsLodged', 'stcs_lodged', 'STCs lodged'], ['commissioned', 'commissioned', 'Commissioned'], ['signedOffCes', 'signed_off_ces', 'CES signed off', 1]];
   var SJ_TICKS = [['rebateNeeded', 'rebate_needed', 'Solar Victoria rebate needed'], ['financeNeeded', 'finance_needed', 'Finance needed']];
   var sjobs = [];
   function sjDay(d) { return d ? new Date(d + 'T12:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) : ''; }
@@ -1194,26 +1196,36 @@
     if (!hits.length) hits = pre.filter(function (t) { return (' ' + normName(t.text) + ' ').indexOf(' ' + low + ' ') >= 0; });
     return hits.filter(function (t) { return !t.done; })[0] || hits[0] || null;
   }
-  // the progress strip on each job card, in order
+  // the progress strip on each job card, in order. Each step: [key sent to the server, job field set by hand, full
+  // label, short label for narrow cards, the automatic state (a YYYY-MM-DD day, true, or '' when not done)].
+  // A date set by hand wins; j.stepOff marks a step not done by hand even when the automatic state says done.
+  function todoDay(t) { return t && t.done ? (t.doneAt ? dayKey(new Date(t.doneAt)) : true) : ''; }
   var JOB_STEPS = [
-    ['Signed', function (j) { return !j.unsigned; }],
-    ['Pre-approval', function (j) { var t = preApprovalTodo(j); return !!(t && t.done); }],
-    ['Install date', function (j) { return !!j.installDate; }],
-    ['Installed', function (j) { return !!j.installDate && j.installDate <= dayKey(new Date()); }],
-    ['CES signed off', function (j) { return !!j.cesAt; }],
-    ['STCs lodged', function (j) { return !!j.stcsLodged; }],
-    ['Commissioned', function (j) { return !!j.commissioned; }],
-    ['Invoice paid', function (j) { return !!j.invoicePaid; }]
+    ['signed', 'signedOn', 'Signed', 'Signed', function (j) { return j.projectId || !j.unsigned ? (j.signedAt ? dayKey(new Date(j.signedAt)) : true) : ''; }],
+    ['preapproval_granted', 'preapprovalGranted', 'Pre-approval', 'Pre-appr.', function (j) { return todoDay(preApprovalTodo(j)); }],
+    ['install_date', '', 'Install date', 'Date', function (j) { return j.installDate || ''; }],
+    ['installed', 'installedOn', 'Installed', 'Installed', function (j) { return j.installDate && j.installDate <= dayKey(new Date()) ? j.installDate : ''; }],
+    ['signed_off_ces', 'signedOffCes', 'CES signed off', 'CES', function (j) { return j.cesAt || ''; }],
+    ['stcs_lodged', 'stcsLodged', 'STCs lodged', 'STCs', null],
+    ['commissioned', 'commissioned', 'Commissioned', 'Comm.', null],
+    ['invoice_paid', 'invoicePaid', 'Invoice paid', 'Paid', null]
   ];
+  // the step's day (or true) when done, '' when not
+  function stepState(j, st) {
+    if (st[1] && j.stepOff && j.stepOff[st[1]]) return '';
+    if (st[1] && j[st[1]]) return j[st[1]];
+    return st[4] ? st[4](j) || '' : '';
+  }
+  function stepDone(j, k) { var st = JOB_STEPS.filter(function (x) { return x[0] === k; })[0]; return !!(st && stepState(j, st)); }
   function jobInstallText(j) { return j.installDate ? (j.installStart && j.installStart !== j.installDate ? sjDay(j.installStart) + ' – ' : '') + sjDay(j.installDate) : ''; }
   // what a job still needs (Today page): install date, deposit, invoice, CES, commissioning. [label, 'red' when pressing]
   function jobNeeds(j) {
-    var today = dayKey(new Date()), inst = !!j.installDate && j.installDate <= today, out = [];
+    var today = dayKey(new Date()), inst = stepDone(j, 'installed'), out = [];
     if (!j.installDate) out.push(['Install date not booked', 'red']);
     if (!j.depositReceived) out.push(['Deposit not received', '']);
     if (inst && !j.invoiceSent) out.push(['Invoice not sent', 'red']);
     else if (j.invoiceSent && !j.invoicePaid) out.push(['Invoice unpaid', '']);
-    if (inst && !j.cesAt) out.push(['CES not signed off', '']);
+    if (inst && !stepDone(j, 'signed_off_ces')) out.push(['CES not signed off', '']);
     if (inst && !j.commissioned) out.push(['Commissioning not done', '']);
     return out;
   }
@@ -1223,13 +1235,21 @@
     renderTodayPage();
     if (!sjobs.length) { box.innerHTML = '<p class="note">No signed jobs yet. They appear here once a proposal is signed in Pylon.</p>'; return; }
     box.innerHTML = '<ul class="sj">' + sjobs.map(function (j) {
-      var steps = JOB_STEPS.map(function (st) { return st[1](j); }), next = steps.indexOf(false), done = steps.filter(Boolean).length, inst = jobInstallText(j);
+      var steps = JOB_STEPS.map(function (st) { return !!stepState(j, st); }), next = steps.indexOf(false), done = steps.filter(Boolean).length, inst = jobInstallText(j);
       return '<li data-job="' + esc(j.id) + '"><div class="r1"><span>' + esc(j.name) + '</span>' + (j.folderUrl ? '<small><a href="' + esc(j.folderUrl) + '" target="_blank" rel="noopener">Drive folder</a></small>' : '<small>No Drive folder yet</small>') + '</div>' +
         '<div class="meta2"><span>Install <b>' + esc(inst || 'not booked') + '</b></span>' + (j.cesAt ? '<span>CES in ' + esc(sjDay(j.cesAt)) + '</span>' : '') + '</div>' +
         (j.kit ? '<div class="kit">' + esc(j.kit) + '</div>' : '') +
-        '<ol class="prog" aria-label="' + esc('Progress: ' + done + ' of ' + JOB_STEPS.length + ' steps done') + '">' + JOB_STEPS.map(function (st, i) { return '<li class="' + (steps[i] ? 'ok' : i === next ? 'nx' : '') + '" title="' + esc(st[0] + (steps[i] ? ': done' : ': not yet')) + '">' + esc(st[0]) + '</li>'; }).join('') + '</ol>' +
-        '<div class="pdone">' + done + ' of ' + JOB_STEPS.length + ' done' + (next >= 0 ? ' · next: ' + esc(JOB_STEPS[next][0].toLowerCase()) : '') + '</div>' +
-        '<div class="f">' + SJ_FIELDS.map(function (f) { return '<label>' + esc(f[2]) + '<input type="date"' + (j[f[0]] ? ' class="set"' : '') + ' data-f="' + f[1] + '" value="' + esc(j[f[0]] || '') + '" aria-label="' + esc(f[2] + ' for ' + j.name) + '"></label>'; }).join('') + '</div>' +
+        '<ol class="prog" aria-label="' + esc('Progress: ' + done + ' of ' + JOB_STEPS.length + ' steps done') + '">' + JOB_STEPS.map(function (st, i) {
+          var v = stepState(j, st), when = typeof v === 'string' && v ? ' ' + sjDay(v) : '';
+          return '<li class="' + (steps[i] ? 'ok' : i === next ? 'nx' : '') + '"><button type="button" data-step="' + st[0] + '" title="' + esc(st[2] + (steps[i] ? ': done' + when + '. Click to ' + (st[0] === 'install_date' ? 'change it' : 'clear it') : ': not yet. Click to tick it off')) + '"><span class="lf">' + esc(st[2]) + '</span><span class="ls">' + esc(st[3]) + '</span></button></li>';
+        }).join('') + '</ol>' +
+        '<div class="pdone">' + done + ' of ' + JOB_STEPS.length + ' done' + (next >= 0 ? ' · next: ' + esc(JOB_STEPS[next][2].toLowerCase()) : '') + '</div>' +
+        '<div class="pstep" hidden></div>' +
+        '<div class="f">' + SJ_FIELDS.map(function (f) {
+          var st = f[3] && JOB_STEPS.filter(function (x) { return x[0] === f[1]; })[0], v = st ? stepState(j, st) : j[f[0]] || '', hand = !!j[f[0]];
+          if (v === true) v = '';
+          return '<label>' + esc(f[2]) + '<input type="date"' + (hand ? ' class="set"' : v ? ' class="auto" title="Filled in automatically. Change it to set it by hand, or clear it to untick."' : '') + ' data-f="' + f[1] + '"' + (st ? ' data-auto="' + (st[4](j) ? '1' : '') + '"' : '') + ' value="' + esc(v) + '" aria-label="' + esc(f[2] + ' for ' + j.name) + '"></label>';
+        }).join('') + '</div>' +
         '<div class="ticks">' + SJ_TICKS.map(function (f) { return '<label><input type="checkbox" data-t="' + f[1] + '"' + (j[f[0]] ? ' checked' : '') + '> ' + esc(f[2]) + '</label>'; }).join('') + '</div>' +
         '<div class="wait' + (j.missing && j.missing.length ? '' : ' ok') + '">' + (j.missing && j.missing.length ? 'Moves to Completed Jobs only when the invoice is paid, STCs are lodged and commissioning is done. Still needed: ' + esc(j.missing.join(', ')) : 'Complete: the folder moves to Completed Jobs') + '</div></li>';
     }).join('') + '</ul>';
@@ -1308,16 +1328,47 @@
   $('sjobs').addEventListener('change', function (e) {
     var el = e.target, li = el.closest('[data-job]'); if (!li) return;
     var body = { action: 'update', id: li.dataset.job };
-    if (el.dataset.f) body[el.dataset.f] = el.value || '';
+    if (el.closest('.pstep')) return;
+    if (el.dataset.f) body[el.dataset.f] = el.value || (el.dataset.auto ? 'no' : '');   // cleared, but done automatically: untick by hand
     else if (el.dataset.t) body[el.dataset.t] = el.checked;
     else return;
     el.disabled = true;
-    api('jobs', { method: 'POST', body: body }).then(function (r) {
+    saveJobStep(body).catch(function (err) { el.disabled = false; alert(err.message); loadSignedJobs(); });
+  });
+  function saveJobStep(body) {
+    return api('jobs', { method: 'POST', body: body }).then(function (r) {
       sjobs = sjobs.map(function (j) { return j.id === r.job.id ? r.job : j; }); renderSignedJobs();
       $('vHint').textContent = 'Saved for ' + r.job.name + (r.added && r.added.length ? '. To-do added: ' + r.added.join('; ') : '') + '.';
       if (r.added && r.added.length) loadTodos();
-    }).catch(function (err) { el.disabled = false; alert(err.message); loadSignedJobs(); });
+    });
+  }
+  // clicking a step on the progress bar: a small confirm under the bar. Not done: tick it off on today (or another day).
+  // Done: clear it (the install date can only be moved, as the reminders run from it).
+  $('sjobs').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-step]'), li = e.target.closest('[data-job]'); if (!li) return;
+    var box = li.querySelector('.pstep'), j = sjobs.filter(function (x) { return x.id === li.dataset.job; })[0];
+    if (e.target.closest('[data-pcancel]')) { box.hidden = true; box.innerHTML = ''; return; }
+    var save = e.target.closest('[data-psave]');
+    if (save && j) {
+      var k = save.dataset.psave, inp = box.querySelector('input[type=date]'), val = save.dataset.val || (inp && inp.value);
+      if (!val) { alert('Pick a date first.'); return; }
+      save.disabled = true;
+      var p = k === 'install_date' ? api('jobs', { method: 'POST', body: { name: j.name, date: val } }).then(function () { $('vHint').textContent = 'Install date saved for ' + j.name + '.'; return loadSignedJobs(); }) : saveJobStep(dict(['action', 'update', 'id', j.id, k, val]));
+      p.catch(function (err) { save.disabled = false; alert(err.message); loadSignedJobs(); });
+      return;
+    }
+    if (!b || !j) return;
+    var st = JOB_STEPS.filter(function (x) { return x[0] === b.dataset.step; })[0], v = stepState(j, st), today = dayKey(new Date()), h;
+    if (v && st[0] !== 'install_date') {
+      h = '<span>' + esc(st[2]) + (typeof v === 'string' ? ' on ' + esc(sjDay(v)) : '') + '. Clear it?</span><button type="button" data-psave="' + st[0] + '" data-val="' + (st[4] && st[4](j) ? 'no' : 'clear') + '">Clear</button><button type="button" class="no" data-pcancel>Cancel</button>';
+    } else {
+      var def = st[0] === 'installed' && j.installDate && j.installDate <= today ? j.installDate : st[0] === 'install_date' && j.installDate ? j.installDate : today;
+      h = '<span>' + (st[0] === 'install_date' ? (v ? 'Move the install date to' : 'Book the install for') : 'Mark ' + esc(st[2].toLowerCase()) + ' done on') + '</span><input type="date" value="' + esc(def) + '" aria-label="' + esc(st[2] + ' date for ' + j.name) + '"><button type="button" data-psave="' + st[0] + '">Save</button><button type="button" class="no" data-pcancel>Cancel</button>';
+    }
+    box.innerHTML = h; box.hidden = false;
+    var first = box.querySelector('input,button'); if (first) first.focus();
   });
+  function dict(a) { var o = {}; for (var i = 0; i < a.length; i += 2) o[a[i]] = a[i + 1]; return o; }
 
   // ================= visit prep and log-out setting =================
   function prepVisit(ev) {

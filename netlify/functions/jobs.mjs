@@ -1,6 +1,6 @@
 // Signed jobs and their install dates. GET: the list (?all=1: every open job, for the Signed jobs panel).
 // POST { name, date }: set or move a job's install date.
-// POST { action: 'update', id, deposit_received, invoice_sent, invoice_paid, stcs_lodged, commissioned, rebate_needed, finance_needed }:
+// POST { action: 'update', id, deposit_received, invoice_sent, invoice_paid, stcs_lodged, commissioned, signed, preapproval_granted, installed, signed_off_ces, rebate_needed, finance_needed }:
 // the job's money and compliance dates and signing ticks (Signed jobs panel).
 // POST { action: 'check' } (Will only): "Tidy & check jobs now": the job checks straight away, with a report (see
 // runJobChecks in lib/automations.mjs).
