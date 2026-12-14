@@ -678,6 +678,49 @@
   .memedit { display: grid; gap: 6px; margin-top: 6px; } .memedit span { display: flex; gap: 6px; flex-wrap: wrap; } .memedit span input { flex: 1 1 140px; width: auto; }
   .memh3 { margin: 16px 0 4px; font-size: 14px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
   @media (max-width: 760px) { .memform { grid-template-columns: 1fr 1fr; } .memform label:first-child, .memform label:nth-child(2) { grid-column: 1 / -1; } }
+
+  /* ================= wide and ultrawide screens (2560, 3440 wide) =================
+     Only kicks in above 2000px, so 1920x1080, laptops and phones look exactly as before.
+     The side menu stays at its fixed width; each page fills the rest of the screen and is scaled up a little
+     (zoom on the page only, so the menu, header, dock and chat keep their size). */
+  @media (min-width: 2000px) {
+    #appView .wrap { max-width: none; }
+    main.wrap { padding-left: 28px; padding-right: 28px; }
+    main > .page { zoom: 1.1; }
+    /* Today: 3 columns. 1) next appointment, this week, today's calendar  2) urgent and overdue to-dos  3) jobs needing action, proposals */
+    #pg-today { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start;
+      grid-template-areas: "hello hello hello" "next todo jobs" "stat todo jobs" "cal todo follow"; }
+    #pg-today > .top, #pg-today > .tgrid { display: contents; }
+    #pg-today .hello { grid-area: hello; }
+    #pg-today .next { grid-area: next; }
+    #pg-today [aria-labelledby="statH"] { grid-area: stat; }
+    #pg-today [aria-labelledby="tdCalH"] { grid-area: cal; }
+    #pg-today [aria-labelledby="tdTodoH"] { grid-area: todo; }
+    #pg-today [aria-labelledby="tdJobsH"] { grid-area: jobs; }
+    #pg-today [aria-labelledby="tdFollowH"] { grid-area: follow; }
+    #pg-today .next, #pg-today [aria-labelledby="tdJobsH"] { align-self: stretch; }   /* top row of cards lines up */
+    #pg-today .next h3 { font-size: 32px; }
+    #pg-today .tcard .hb { max-height: 560px; }
+    #pg-today [aria-labelledby="tdTodoH"] .hb { max-height: 860px; }
+    /* To-dos and Quotes: the long list flows into side-by-side columns (read down, then across) */
+    #todoList, #qList { columns: 600px 3; column-gap: 36px; }
+    #todoList > li:not(.tgrp), #qList > li:not(.tgrp), #todoList li.tgrp:not(.main) { break-inside: avoid; }
+    #todoList > li.tgrp.main:first-child { margin-top: 0; }
+    /* Content schedule: each week's posts sit in a grid of cards instead of one long column */
+    #contList .cweek { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); align-items: start; }
+    #contList .cwk { grid-column: 1 / -1; }
+    #contList .cgap { align-self: center; }
+    /* Jobs already lays its cards out with auto-fill, so it simply gains more columns from the extra width */
+  }
+  @media (min-width: 2500px) {
+    main > .page { zoom: 1.2; }
+  }
+  /* 3440-wide: room for a 4th column on Today. 1) next appointment, this week  2) calendar  3) to-dos  4) jobs, proposals */
+  @media (min-width: 3000px) {
+    #pg-today { grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-areas: "hello hello hello hello" "next cal todo jobs" "stat cal todo follow"; }
+    #pg-today [aria-labelledby="tdCalH"] .hb { max-height: 860px; }
+  }
 </style>
 </head>
 <body>
