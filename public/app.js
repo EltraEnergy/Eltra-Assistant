@@ -1197,7 +1197,7 @@
     return hits.filter(function (t) { return !t.done; })[0] || hits[0] || null;
   }
   // the progress strip on each job card, in order. Each step: [key sent to the server, job field set by hand, full
-  // label, short label for narrow cards, the automatic state (a YYYY-MM-DD day, true, or '' when not done)].
+  // label, short label (not shown any more), the automatic state (a YYYY-MM-DD day, true, or '' when not done)].
   // A date set by hand wins; j.stepOff marks a step not done by hand even when the automatic state says done.
   function todoDay(t) { return t && t.done ? (t.doneAt ? dayKey(new Date(t.doneAt)) : true) : ''; }
   var JOB_STEPS = [
@@ -1235,15 +1235,19 @@
     renderTodayPage();
     if (!sjobs.length) { box.innerHTML = '<p class="note">No signed jobs yet. They appear here once a proposal is signed in Pylon.</p>'; return; }
     box.innerHTML = '<ul class="sj">' + sjobs.map(function (j) {
-      var steps = JOB_STEPS.map(function (st) { return !!stepState(j, st); }), next = steps.indexOf(false), done = steps.filter(Boolean).length, inst = jobInstallText(j);
+      // next = the first step not done after the furthest one that is done, so a job further along never reads
+      // "next: signed". Any earlier step that was skipped is listed separately as still to tick off.
+      var steps = JOB_STEPS.map(function (st) { return !!stepState(j, st); }), last = steps.lastIndexOf(true), next = steps.indexOf(false, last + 1), done = steps.filter(Boolean).length, inst = jobInstallText(j);
+      var skipped = JOB_STEPS.filter(function (st, i) { return i < last && !steps[i]; }).map(function (st) { return st[2].toLowerCase(); });
       return '<li data-job="' + esc(j.id) + '"><div class="r1"><span>' + esc(j.name) + '</span>' + (j.folderUrl ? '<small><a href="' + esc(j.folderUrl) + '" target="_blank" rel="noopener">Drive folder</a></small>' : '<small>No Drive folder yet</small>') + '</div>' +
         '<div class="meta2"><span>Install <b>' + esc(inst || 'not booked') + '</b></span>' + (j.cesAt ? '<span>CES in ' + esc(sjDay(j.cesAt)) + '</span>' : '') + '</div>' +
         (j.kit ? '<div class="kit">' + esc(j.kit) + '</div>' : '') +
+        '<div class="pbar" aria-hidden="true">' + steps.map(function (ok, i) { return '<i class="' + (ok ? 'ok' : i === next ? 'nx' : '') + '"></i>'; }).join('') + '</div>' +
         '<ol class="prog" aria-label="' + esc('Progress: ' + done + ' of ' + JOB_STEPS.length + ' steps done') + '">' + JOB_STEPS.map(function (st, i) {
           var v = stepState(j, st), when = typeof v === 'string' && v ? ' ' + sjDay(v) : '';
-          return '<li class="' + (steps[i] ? 'ok' : i === next ? 'nx' : '') + '"><button type="button" data-step="' + st[0] + '" title="' + esc(st[2] + (steps[i] ? ': done' + when + '. Click to ' + (st[0] === 'install_date' ? 'change it' : 'clear it') : ': not yet. Click to tick it off')) + '"><span class="lf">' + esc(st[2]) + '</span><span class="ls">' + esc(st[3]) + '</span></button></li>';
+          return '<li class="' + (steps[i] ? 'ok' : i === next ? 'nx' : '') + '"><button type="button" data-step="' + st[0] + '" title="' + esc(st[2] + (steps[i] ? ': done' + when + '. Click to ' + (st[0] === 'install_date' ? 'change it' : 'clear it') : ': not yet. Click to tick it off')) + '">' + (steps[i] ? '<span aria-hidden="true">✓</span>' : '') + esc(st[2]) + '</button></li>';
         }).join('') + '</ol>' +
-        '<div class="pdone">' + done + ' of ' + JOB_STEPS.length + ' done' + (next >= 0 ? ' · next: ' + esc(JOB_STEPS[next][2].toLowerCase()) : '') + '</div>' +
+        '<div class="pdone">' + done + ' of ' + JOB_STEPS.length + ' done' + (next >= 0 ? ' · Next: <b>' + esc(JOB_STEPS[next][2]) + '</b>' : done === JOB_STEPS.length ? ' · All steps done' : '') + (skipped.length ? ' · Still to tick off: ' + esc(skipped.join(', ')) : '') + '</div>' +
         '<div class="pstep" hidden></div>' +
         '<div class="f">' + SJ_FIELDS.map(function (f) {
           var st = f[3] && JOB_STEPS.filter(function (x) { return x[0] === f[1]; })[0], v = st ? stepState(j, st) : j[f[0]] || '', hand = !!j[f[0]];
