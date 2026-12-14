@@ -436,10 +436,10 @@
   .cweek { display: grid; gap: 10px; margin-top: 14px; }
   .cwk { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
   .cgap { margin: 0; padding: 0 2px; font-size: 13.5px; color: var(--dim); }
-  .ccard { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 12px; min-width: 0; }
+  .ccard { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 12px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; }
   .ccard.st-draft { border-left-color: var(--amber); } .ccard.st-scheduled { border-left-color: var(--blue); } .ccard.st-manual { border-left-color: #6B3FB0; }
   .ccard.st-posted { border-left-color: var(--green); } .ccard.st-failed { border-left-color: var(--red); } .ccard.st-skipped { opacity: .7; }
-  .chead { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; color: var(--muted); }
+  .chead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 14px; color: var(--muted); }
   .chead .when { white-space: nowrap; } .chead .when b { color: var(--ink); }
   .chead .st { margin-left: auto; }
   .ctopic { font: inherit; font-weight: 700; font-size: 16px; color: var(--ink); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
@@ -448,8 +448,9 @@
   .ccap.angle { color: var(--muted); font-style: italic; }
   .ccard.open .ccap { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
   .cmore { justify-self: start; font: inherit; font-size: 13.5px; font-weight: 600; color: var(--blue); background: none; border: 0; padding: 0; cursor: pointer; }
-  .cacts { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .cacts .btn.sm { min-height: 36px; min-width: 76px; padding: 4px 14px; white-space: nowrap; }
+  /* action buttons wrap onto a second line instead of running into each other or off the card */
+  .cacts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .cacts .btn.sm { flex: 0 0 auto; min-height: 36px; min-width: 76px; padding: 4px 14px; white-space: nowrap; }
   .cacts .btn.ca-del { margin-left: auto; min-width: 0; min-height: 32px; padding: 2px 10px; font-size: 13px; font-weight: 500; color: var(--muted); border-color: transparent; background: transparent; }
   .cacts .btn.ca-del:hover { color: var(--red); background: var(--red-soft); border-color: transparent; }
   .cclear { justify-self: start; margin-top: 12px; }
@@ -457,7 +458,7 @@
     .cbar { flex-wrap: wrap; } .cbar .btn { width: 100%; }
     .ccard { padding: 10px 12px; }
     .chead { flex-wrap: wrap; row-gap: 4px; }
-    .cacts { gap: 4px; }
+    .cacts { flex-wrap: nowrap; gap: 4px; }
     .cacts .btn.sm { flex: 1 1 auto; min-width: 0; padding: 4px 6px; font-size: 13px; }
     .cacts .btn.ca-del { flex: 0 0 auto; padding: 2px 6px; font-size: 12.5px; }
   }
@@ -724,7 +725,7 @@
     #todoList > li:not(.tgrp), #qList > li:not(.tgrp), #todoList li.tgrp:not(.main) { break-inside: avoid; }
     #todoList > li.tgrp.main:first-child { margin-top: 0; }
     /* Content schedule: each week's posts sit in a grid of cards instead of one long column */
-    #contList .cweek { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); align-items: start; }
+    #contList .cweek { grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); align-items: start; }
     #contList .cwk { grid-column: 1 / -1; }
     #contList .cgap { align-self: center; }
     /* Jobs already lays its cards out with auto-fill, so it simply gains more columns from the extra width */
