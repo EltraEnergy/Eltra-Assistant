@@ -5,7 +5,7 @@ import { currentUser } from './util.mjs';
 import { loadPrefs, portalFor } from './prefs.mjs';
 import { loadContent, updateItem, deleteItems, markPosted } from './content.mjs';
 import { addProposal, decide, loadImprove, refreshBuilds } from './improve.mjs';
-import { loadJobs, saveJobs, setInstall, parseDay, findJob, normName, syncPreApprovals, updateJobFields, jobTickTodos, jobMissing, JOB_DATES, JOB_TICKS } from './jobs.mjs';
+import { loadJobs, saveJobs, setInstall, parseDay, findJob, normName, syncPreApprovals, updateJobFields, jobTickTodos, jobMissing, JOB_DATES, JOB_TICKS, JOB_STEPS } from './jobs.mjs';
 import { jobFolderReport } from './jobfolders.mjs';
 import { smsReady, smsProvider, smsSender, sendSms, auMobile, auMobileLocal } from './sms.mjs';
 import { SKILLS, HOOKS, VOICE_TEMPLATE, RUBRIC } from './instagram-data.mjs';
@@ -1578,7 +1578,7 @@ tool({
     return {
       jobs: d.list.filter((x) => !x.closed).map((x) => ({ customer: x.name, install_date: x.installDate || 'not set', install_first_day: x.installStart, set_by: x.installSource, kit: x.kit, reminders_sent: x.flags,
         deposit_received: x.depositReceived || 'not yet', invoice_sent: x.invoiceSent || 'not yet', invoice_paid: x.invoicePaid || 'not yet', stcs_lodged: x.stcsLodged || 'not yet', commissioned: x.commissioned || 'not yet',
-        signed_off_ces: x.cesAt ? x.cesAt + (x.cesNumber ? ' (' + x.cesNumber + ')' : '') : 'not yet', rebate_needed: !!x.rebateNeeded, finance_needed: !!x.financeNeeded, still_needed_to_complete: jobMissing(x), date_check: x.dateCheck ? { proposed_date: x.dateCheck.date, status: x.dateCheck.status } : undefined, folder: x.folderUrl || undefined, folder_status: folderStatus(x, rep && rep.location[x.id]) })),
+        signed_off_ces: stepText(x, 'signedOffCes', x.cesAt ? x.cesAt + (x.cesNumber ? ' (' + x.cesNumber + ')' : '') : ''), preapproval_granted: stepText(x, 'preapprovalGranted', ''), installed: stepText(x, 'installedOn', ''), rebate_needed: !!x.rebateNeeded, finance_needed: !!x.financeNeeded, still_needed_to_complete: jobMissing(x), date_check: x.dateCheck ? { proposed_date: x.dateCheck.date, status: x.dateCheck.status } : undefined, folder: x.folderUrl || undefined, folder_status: folderStatus(x, rep && rep.location[x.id]) })),
       untracked_active_folders: rep && rep.untracked.length ? rep.untracked : undefined,
       drive_note,
     };
@@ -1597,12 +1597,19 @@ tool({
   }
 });
 
+// a hand-ticked step (JOB_STEPS) for jobs_list / job_update: the hand-set date, "not done (set by hand)", else what
+// Eltra found automatically, else 'not yet'
+function stepText(j, f, auto) {
+  if (j.stepOff && j.stepOff[f]) return 'not done (set by hand)';
+  return j[f] ? j[f] + ' (set by hand)' : auto || 'not yet';
+}
 tool({
   name: 'job_update', group: 'core',
-  description: 'Record a signed job\'s money and compliance dates or its signing ticks, when Will or Ethan says so ("Sarah paid her deposit", "invoice sent to Mark today", "Kirk has paid", "STCs lodged for Jo", "Sam needs finance"). Dates: YYYY-MM-DD, "today", or "" to clear. deposit_received (the Order stock reminder says "deposit not yet received" until it is set; with a deposit in, stock can be ordered), invoice_sent (payment is chased 7 days later if not paid), invoice_paid, stcs_lodged, commissioned. A job only moves to Completed Jobs once invoice_paid, stcs_lodged and commissioned are all set. rebate_needed / finance_needed: true adds a to-do for Will (Solar Victoria rebate application / finance). This only updates Eltra\'s own job record, nothing outside Eltra.',
+  description: 'Record a signed job\'s money and compliance dates or its signing ticks, when Will or Ethan says so ("Sarah paid her deposit", "invoice sent to Mark today", "Kirk has paid", "STCs lodged for Jo", "Sam needs finance"). Dates: YYYY-MM-DD, "today", or "" to clear. deposit_received (the Order stock reminder says "deposit not yet received" until it is set; with a deposit in, stock can be ordered), invoice_sent (payment is chased 7 days later if not paid), invoice_paid, stcs_lodged, commissioned. A job only moves to Completed Jobs once invoice_paid, stcs_lodged and commissioned are all set. Steps that otherwise fill in automatically can also be ticked by hand ("CES signed off for George", "pre-approval came through for Jo", "Sam is installed"): signed_off_ces, preapproval_granted, installed (YYYY-MM-DD or "today"; installed "yes" uses the install date), signed. A hand-set date overrides the automatic state; "no" marks the step not done; "" goes back to automatic. rebate_needed / finance_needed: true adds a to-do for Will (Solar Victoria rebate application / finance). This only updates Eltra\'s own job record, nothing outside Eltra.',
   input_schema: { type: 'object', properties: {
     customer: { type: 'string' },
     deposit_received: { type: 'string' }, invoice_sent: { type: 'string' }, invoice_paid: { type: 'string' }, stcs_lodged: { type: 'string' }, commissioned: { type: 'string' },
+    signed_off_ces: { type: 'string', description: 'day the signed-off CES came in' }, preapproval_granted: { type: 'string', description: 'day the DNSP pre-approval was granted' }, installed: { type: 'string', description: 'day the install was done ("yes" = the install date)' }, signed: { type: 'string', description: 'day the job was signed, only for a job Eltra shows as not signed' },
     rebate_needed: { type: 'boolean' }, finance_needed: { type: 'boolean' }
   }, required: ['customer'] },
   async run(i) {
@@ -1613,6 +1620,7 @@ tool({
     const todos = await jobTickTodos(j, changed).catch((e) => { console.log('job tick to-dos', e.message); return []; });
     const out = { customer: j.name, changed };
     for (const [k, f] of Object.entries(JOB_DATES)) out[k] = j[f] || 'not yet';
+    for (const [k, f] of Object.entries(JOB_STEPS)) if (changed.includes(k)) out[k] = stepText(j, f, '');
     for (const [k, f] of Object.entries(JOB_TICKS)) out[k] = !!j[f];
     return { saved: out, todos_added: todos.length ? todos.map((t) => t.text) : undefined, still_needed_to_complete: jobMissing(j) };
   }

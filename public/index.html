@@ -637,6 +637,20 @@
   .prog li.nx { color: var(--amber); font-weight: 600; } .prog li.nx::before { background: #F3C16B; }
   .sj .pdone { font-size: 13px; color: var(--muted); }
   .sj .f { margin-top: 2px; }
+  /* progress steps are buttons: click to tick off or clear. Short labels (Comm., Paid) on narrow cards so they don't overlap */
+  .sj > li { container-type: inline-size; }
+  .prog button { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; border-radius: 4px; padding: 1px 0; overflow-wrap: break-word; color: inherit; font: inherit; text-align: center; }
+  .prog button:hover { text-decoration: underline; }
+  .prog button:focus-visible { outline: 2px solid var(--blue-line); outline-offset: 1px; }
+  .prog .ls { display: none; }
+  @container (max-width: 700px) { .prog .lf { display: none; } .prog .ls { display: inline; } }
+  @container (max-width: 460px) { .prog { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 8px; } .prog li { font-size: 12px; } }
+  .sj .pstep { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13.5px; color: var(--ink); background: var(--blue-soft); border-radius: 10px; padding: 8px 10px; }
+  .sj .pstep[hidden] { display: none; }
+  .sj .pstep input[type=date] { font: inherit; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px; background: #fff; }
+  .sj .pstep button { font: inherit; font-size: 13.5px; border: 1px solid var(--green); background: var(--green); color: #fff; border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+  .sj .pstep button.no { border-color: var(--line); background: #fff; color: var(--ink); }
+  .sj .f input.auto { border-color: var(--green); border-style: dashed; }
   /* Improvements: grouped by status */
   .impg { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 8px; }
   .impg > .tgh { font-family: var(--head); font-size: 18px; }
