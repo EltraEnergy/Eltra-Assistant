@@ -198,8 +198,9 @@ function updateOne(d, id, patch) {
 }
 // Grid & Compliance pipeline (Will asked for this): ticking off a step leaves it in the done history and puts an open
 // to-do for the same customer in the next step, so the job stays on the list until the retailer request is done.
+// Ticking off Pre approval no longer adds a plain "Grid connection" to-do (Will asked for this): the one Grid connection
+// to-do is "Lodge the DNSP commissioning notice", added when the signed-off CES arrives (see automations.mjs).
 const DNSP_NEXT = [
-  { from: GC + ' - Pre approval', to: GC + ' - Grid connection', text: 'Grid connection' },
   { from: GC + ' - Grid connection', to: GC + ' - Retailer request', text: 'Confirm meter reconfigured' }
 ];
 // who a to-do is about: its ref without the " · auto" tag (else the customer saved on it)

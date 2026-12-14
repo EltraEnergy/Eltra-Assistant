@@ -23,8 +23,8 @@
 //  • last install day → "Send final invoice to <customer>" (Ethan, Accounts, due next day); ticking it records invoice_sent;
 //    7 days after invoice_sent with no invoice_paid → "Chase payment for <customer>" (Ethan)
 //  • CES to-do due the day after the last install day; 3 days after that with no signed-off CES email → "Chase inspector
-//    for signed-off CES: <customer>" (Will). The DNSP commissioning to-do comes when the signed-off CES arrives (fallback
-//    2 weeks after the install), with the commissioning details checked in Pylon (dnsp_task_pack) and noted on it
+//    for signed-off CES: <customer>" (Will). The DNSP commissioning to-do comes only when the signed-off CES arrives (the
+//    CES scan, or ticked by hand), with the commissioning details checked in Pylon (dnsp_task_pack) and noted on it
 //  • commissioning, STC or final invoice to-do 3+ days overdue → that to-do turns red (no copy); "Book the install date" 3+ days
 //    overdue and "Send Pylon proposal" 48 hours after the visit turn red
 //  • stock is ordered (Ethan) when the install date is confirmed or the job is signed with its deposit in, whichever is
@@ -1040,8 +1040,8 @@ async function overdueAlerts(todos, today, added) {
 // Reminders from each job's install date:
 //    install date confirmed (or signed with the deposit in) → Ethan orders the stock (lead time by brand, a week-before
 //    backstop) · last install day → Ethan sends the final invoice (due the next day) · day after the last install day →
-//    Will creates the CES (once per job) and sends it to the inspector · signed-off CES in (else 2 weeks after) → Will
-//    lodges the DNSP commissioning notice. Plus the money steps (jobSteps).
+//    Will creates the CES (once per job) and sends it to the inspector · signed-off CES in → Will lodges the DNSP
+//    commissioning notice (the only automatic commissioning to-do: no 2-weeks-after fallback, Will asked for this). Plus the money steps (jobSteps).
 // Runs near the start of each automations run (so a long Pylon or Gmail step can't cut it off), and from Will's
 // "Tidy & check jobs now" button in Signed jobs (runJobChecks). Changes the jobs in place (the caller saves them) and the
 // flags in s. → report lines: what was tidied, linked and added
@@ -1118,11 +1118,14 @@ async function jobChecks(s, jobs, { google, started = Date.now(), force = false,
         jb.flags.stockWeek = day;
       }
     }
-    // DNSP commissioning (Will): as soon as the signed-off CES has arrived, else 2 weeks after the install
-    if (!jb.flags.comm && day <= today && (jb.cesAt || day <= inDays(-14))) {
+    // DNSP commissioning (Will): only once the signed-off CES has arrived (CES scan email, or ticked by hand with
+    // job_update signed_off_ces). Will asked for this to be the one commissioning to-do: the 2-weeks-after-install
+    // fallback and the plain "Grid connection" to-do from ticking pre-approval were removed.
+    const cesIn = !(jb.stepOff && jb.stepOff.signedOffCes) && (jb.signedOffCes || jb.cesAt);   // a hand-set date wins
+    if (!jb.flags.comm && day <= today && cesIn) {
       const have = todos && stepTodos(todos.items, 'comm', jb).find((t) => !t.done || (t.meta && t.meta.installDate === day));
       if (!have) {
-        const why = jb.cesAt ? 'signed-off CES received ' + jb.cesAt : 'installed ' + day + ', inspection should be done';
+        const why = 'signed-off CES received ' + cesIn;
         const pack = await commissioningPack(jb, ctx);
         const ct = await addTodo({ owner: 'will', section: 'Grid & Compliance - Grid connection', text: 'Lodge the DNSP commissioning notice for ' + jb.name + ' (' + why + ')', due: today, ref: jb.name + ' · auto',
           note: pack.note, meta: { kind: 'commissioning', customer: jb.name, projectId: jb.projectId || '', installDate: day, cesNumber: jb.cesNumber || '' } });
